@@ -174,16 +174,26 @@ function Native.new(o)
         end
         return transfer
     end
+    local function holdsEnemy(actor,target)
+        local list=U.array(U.field(U.field(actor,'BP_PBZHatredManagerComponent'),'HatredList'))
+        for _,enemy in ipairs(list or {})do if same(enemy,target) then return true end end
+        return false
+    end
     function self.commitReady(r,new,x,world)
-        if not same(world,o.world()) or not own(new,world) then return false end
+        if not same(world,o.world()) or not same(world,x.world) or not same(r.actor,x.old)
+            or not own(r.actor,world) or not own(new,world) then return false end
         local v=sample(r)
         if not v or not v.safe or not v.canSwitch or not v.known or v.combat~=x.wasCombat
             or (v.target or x.target) and not same(v.target,x.target) then return false end
         for _,field in ipairs({'Health','Shachi'})do
+            local saved=x.resources[field]
             local entry=attrs:read(r.actor,field)
-            if not entry or not Stats.close(entry.current,x.resources[field].original) then return false end
+            local oldMax=attrs:read(r.actor,field..'_Max')
+            local received=attrs:read(new,field);local newMax=attrs:read(new,field..'_Max')
+            if not entry or not oldMax or not Stats.close(entry.current,saved.original) or not Stats.close(oldMax.current,saved.max)
+                or not received or not newMax or newMax.current<=0 or not Stats.close(received.current,newMax.current*saved.ratio) then return false end
         end
-        return true
+        return not x.target or (own(x.target,world) and holdsEnemy(new,x.target))
     end
     function self.restore(r,new,x,why,world)
         local fresh=sample(r);local here=vec(o.location(new));local old=vec(o.location(r.actor))
@@ -204,9 +214,7 @@ function Native.new(o)
                 or call(U.field(new,'Faction Component'),'GetFactionRelation',x.target)~=2 then return false,'转换时敌人发生变化' end
             local ai=o.ai(new);local ok=pcall(function()ai:ForceIntoCombat(x.target)end)
             if not ok then return false,'无法交接当前目标' end
-            local list=U.array(U.field(U.field(new,'BP_PBZHatredManagerComponent'),'HatredList'))
-            local held=false;for _,target in ipairs(list or {})do if same(target,x.target) then held=true end end
-            if not held then return false,'目标仇恨尚未读回' end
+            if not holdsEnemy(new,x.target) then return false,'目标仇恨尚未读回' end
         end
         return true
     end

@@ -66,7 +66,12 @@ HOME_LEVEL_HEADER = "unit\tlevel\tsource\tmap\tpart\tdefault\tpicked\tcount"
 UNIT_SHORT_ID = re.compile(r"[A-Za-z0-9_]{1,128}")
 # Rules set on a unit's card (unit_rules.lua).
 UNIT_RULES = {"lock": ("execute", "kill"), "phantom": ("off", "keep"), "remote_reflect": ("keep", "off"), "menghua_stage": ("keep", "skip")}
-ENTOURAGE_UNITS={'BP_Monster_HuaShan_Blue','BP_Monster_HuaShan_RedTroop_BigBro','BP_Monster_JadeMaskMan','BP_Monster_FemaleVessel_YuZan','BP_Monster_CanQu_BiHai','BP_Monster_Danghui','BP_Monster_XiaoXue'}
+ENTOURAGE_UNITS = {
+    'BP_Monster_GuiChai_Red', 'BP_Monster_HuoTongRen_Fist', 'BP_Monster_Maddoctor_Elite',
+    'BP_Monster_HuaShan_Blue', 'BP_Monster_HuaShan_RedTroop_BigBro',
+    'BP_Monster_HuaShan_JianOu', 'BP_Monster_EMei_Sword_JianZhen', 'BP_Monster_JadeMaskMan',
+    'BP_Monster_FemaleVessel_YuZan', 'BP_Monster_CanQu_BiHai', 'BP_Monster_Danghui', 'BP_Monster_XiaoXue',
+}
 UNIT_RULES['entourage']=('off','on')
 UNIT_RULES['execution_minions']=tuple(f'{state}_{chance}'for state in ('on','off')for chance in range(101))
 THORN_SHIELD_UNITS = {"BP_Monster_JingYe", "BP_Monster_MaleThug_Club_Yellow_Shield", "BP_Monster_MaleThug_Club_Yellow_Shield_Teaching"}
@@ -260,7 +265,7 @@ MAX_GAME_JOURNAL_BYTES = 4 * 2097152
 # other software often registers .js as text/plain, and under nosniff the browser then refuses every
 # script and the window stays empty (reported by players on v0.35.1).
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2"}
+                ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2"}
 DEFAULT_VALIDATION = Path(__file__).with_name("unit_validation.json")
 NPC_NATIVE_PARENT = "/Script/ProjectPBZ.PBZCharacter_NPC"
 NON_UNIT_NATIVE_PARENTS = {

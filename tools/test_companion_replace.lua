@@ -34,6 +34,11 @@ local function trial(cause)
     if not cause then
         assert(result.key==tostring(result.actor) and result.name==result.actor.name)
         assert(result.ok and members[1].actor==result.actor and members[1].class_path==P.second and destroyed[original.actor] and destroyed[child])
+    elseif cause=='old-kept' then
+        assert(result.ok and result.actor.alive and members[1].actor==result.actor and original.actor.alive and destroyed[child])
+        assert(not f.arena:recoverCompanionCleanup() and not destroyed[result.actor])
+        time=3;o.destroy=function(a)a.alive=false;destroyed[a]=true end
+        assert(f.arena:recoverCompanionCleanup() and destroyed[original.actor] and not destroyed[result.actor])
     else
         assert(not result.ok and members[1].actor==original.actor and original.actor.alive and child.alive)
         if cause=='uncertain' or cause=='rollback-pending' then assert(result.uncertain) end

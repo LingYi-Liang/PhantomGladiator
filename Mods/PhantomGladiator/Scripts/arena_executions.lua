@@ -1147,6 +1147,19 @@ local function closeOneGrab(pose,why,restore)
     -- Removing a final floor may succeed even when GE_Kill does not. Keep that narrow
     -- completion request until health confirms death, with live identity and phase checks.
     local companionFoes
+    local moyuanFloorPath=MOBS..'067_MoTian/GameplayEffects/GE_MoYuan_LockHealth.GE_MoYuan_LockHealth_C'
+    local function moyuanCardEffect(target,hp,floor)
+        if className(target)~='BP_Monster_MoTian' then return end
+        local shachi=read(target,'Shachi_Max')
+        local attr=stats:read(target,'Health_Min')
+        if not attr or attr.base~=0 or type(shachi)~='number' or not (shachi>0 and shachi<math.huge) then return end
+        local tolerance=math.max(0.001,floor*0.000001)
+        if math.abs(floor-shachi*.01)>tolerance or math.abs(hp-floor)>tolerance then return end
+        local ok,ge=pcall(find,moyuanFloorPath)
+        if not ok or not U.valid(ge) then return end
+        local got,n=call(ascOf(target),'GetGameplayEffectCount',ge,nil,true)
+        if got and n==1 then return ge end
+    end
     local function finisherTeam(target)
         local key=U.key(target)
         if not key then return nil end
@@ -1175,6 +1188,12 @@ local function closeOneGrab(pose,why,restore)
         if not finite(hp)or not finite(floor)or max~=nil and(not finite(max)or max<0)then return nil end
         max=max or 0
         local ceiling=r and r.floorLimit or DEATH_LOCK*max+1
+        local nativeEffect=r and r.moyuanEffect
+        if not r and mode=='card' and floor>ceiling then
+            nativeEffect=moyuanCardEffect(target,hp,floor)
+            if not nativeEffect then return nil end
+            ceiling=floor
+        end
         if r and (hp>r.limit or floor>ceiling)then unit.finalDeath=nil;return nil end
         if r and hp<=0 then
             unit.finalDeath=nil;unit.state='done'
@@ -1184,6 +1203,7 @@ local function closeOneGrab(pose,why,restore)
         if hp<=0 or floor>ceiling then return nil end
         if not r then
             r={key=key,name=named and identity or nil,world=worldKey,limit=floor+1+floor*.01,nextAt=0,mode=mode,team=team}
+            if nativeEffect then r.moyuanEffect=nativeEffect;r.floorLimit=ceiling end
             unit.finalDeath=r
         end
         if t<r.nextAt then return nil end
@@ -1203,7 +1223,22 @@ local function closeOneGrab(pose,why,restore)
         end
         if not authorized() then return nil end
         local asc,removed,after
-        if floor>0 then asc,removed,after=unlock(target,unit)
+        if nativeEffect and floor>0 then
+            if r.nativeReleased and floor==r.floorLimit and t<r.nativeReleased+2 then return nil end
+            if r.nativeReleased or not U.valid(nativeEffect) or U.key(moyuanCardEffect(target,hp,floor))~=U.key(nativeEffect) then
+                unit.finalDeath=nil;return nil
+            end
+            asc=ascOf(target)
+            local called=call(asc,'RemoveActiveGameplayEffectBySourceEffect',nativeEffect,nil,-1)
+            local got,n=call(asc,'GetGameplayEffectCount',nativeEffect,nil,true)
+            after=read(target,'Health_Min')
+            if not called or not got or n~=0 then unit.finalDeath=nil;return nil end
+            r.nativeReleased=t;removed={short(nativeEffect)..'=true'}
+            if after~=0 then
+                if after~=r.floorLimit then unit.finalDeath=nil end
+                return nil
+            end
+        elseif floor>0 then asc,removed,after=unlock(target,unit)
         else asc,removed,after=ascOf(target),{},floor end
         local currentHP=read(target,'Health')
         if not finite(after)or after>ceiling or not finite(currentHP)or currentHP<=0 or currentHP>r.limit or phaseBusy(target)then return nil end
@@ -1220,7 +1255,7 @@ local function closeOneGrab(pose,why,restore)
         end
         local liveHP,liveFloor=read(target,'Health'),read(target,'Health_Min')
         if not authorized() or not stillMember or not finite(liveHP)or liveHP<=0 or liveHP>r.limit
-            or not finite(liveFloor)or liveFloor>ceiling or phaseBusy(target)
+            or not finite(liveFloor)or liveFloor>ceiling or (nativeEffect and liveFloor~=0) or phaseBusy(target)
             or options.isImmortal and options.isImmortal(r.team)
             or r.mode=='stuck'and options.fighting and not options.fighting()
             or r.mode=='card'and options.killOnLock and not options.killOnLock(target)then return nil end
@@ -2101,7 +2136,8 @@ local function closeOneGrab(pose,why,restore)
                 if not unit then unit=inspect(target);units[key]=unit end
                 local hp=read(target,'Health')
                 if unit.state~='done' and (unit.finalDeath or hp and hp>0 and onLock(target,unit,hp)
-                    and (read(target,'Health_Min') or 0)<=DEATH_LOCK*(read(target,'Health_Max') or 0)+1)then
+                    and ((read(target,'Health_Min') or 0)<=DEATH_LOCK*(read(target,'Health_Max') or 0)+1
+                        or className(target)=='BP_Monster_MoTian'))then
                     local result=finalDeath(target,unit,t,'card',member.team)
                     if result then
                         say(string.format('到锁血线直接打死（卡面设置）%s：去锁血[%s] 读回底线=%s；GE_Kill=%s%s 读回HP=%s',className(target),table.concat(result.removed,' '),

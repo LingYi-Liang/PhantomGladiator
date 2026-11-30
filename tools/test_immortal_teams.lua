@@ -42,6 +42,7 @@ local function harness(files)
     function h.all()return table.concat(h.lines,'\n')end
     return h
 end
+if arg[1]=='fixture' then return harness end
 
 do
     local h=harness();local im=h.new();im:set('blue','ON')
@@ -160,7 +161,7 @@ do
     local tries=0
     for _,w in ipairs(s.writes)do if w=='Health_Min=400' then tries=tries+1 end end
     assert(tries==3 and x:status().failures==1 and x:status().locked==0,s.all())
-    assert(s.all():find('放弃锁定 unit=BP_Monster_Vessel_Child',1,true))
+    assert(s.all():find('锁血暂未确认 unit=BP_Monster_Vessel_Child',1,true))
 end
 
 -- Nothing happens before the game is ready.
@@ -310,3 +311,23 @@ do
     assert(s.journalWrites==1,'holding a stable batch must not rewrite the journal')
 end
 print('immortal_teams: PASS (settings, lock, hold, refill, join/leave, release, companions, retries, ready gate, reload journal, unload)')
+do
+    local h=harness();local a=h.unit('LargeFloor',500000);h.members={{actor=a,team='red'}}
+    local im=h.new();im:set('red','ON');im:tick()
+    h.attrs[a].Health_Min={base=499998,current=499998};im:set('red','OFF');im:tick()
+    assert(h.attrs[a].Health_Min.base==499998,'a distinct large native floor must not be restored as our property')
+end
+do
+    local h=harness();local reads=0;local read=h.stats.read
+    function h.stats:read(actor,field)if field=='Health_Min' then reads=reads+1 end;return read(self,actor,field)end
+    for i=1,100 do h.members[i]={actor=h.unit('Crowd',100),team='blue'} end
+    local im=Immortal.new({path='R',io=h.io,attributes=h.stats,members=function()return h.members end,
+        hp=function(actor)return h.attrs[actor].Health.current end,clock=function()return h.now end})
+    im:set('blue','ON');im:tick();local writes=#h.writes
+    for i=1,40 do
+        h.now=i*.5;local before=reads;im:tick()
+        assert(reads-before==25,'stable floor audits must be staggered across support ticks')
+    end
+    assert(#h.writes==writes and h.journalWrites==1)
+    print('PASS 100 stable units: 25 effective-floor checks per half-second, no repeated writes')
+end

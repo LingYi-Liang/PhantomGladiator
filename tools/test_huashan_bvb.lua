@@ -29,7 +29,10 @@ local opts={catalog=catalog,log=function()end,canSpawn=function()return true end
     resolveEscort=function(s)return catalog:resolvePath(s)end,
     spawnClass=function(c,t)return h.actor(c:GetFullName():match('^Class (.+)'),t.Translation)end,
     finishSpawn=function(a)
-        if enabled then assert(a.Spawner and a.MobGroup and #a.MobGroup:GetMemberInterfaces()==7)end
+        if enabled then
+            local size=U.className(a)=='BP_Monster_XiaoXue_C' and 1 or 7
+            assert(a.Spawner and a.MobGroup and #a.MobGroup:GetMemberInterfaces()==size)
+        end
         a.finished=true;return true
     end,
     activate=function(a)
@@ -75,8 +78,23 @@ a.hp=0;assert(arena:status().blue_count==13 and units[2].actor.MobGroup==a.MobGr
 tick(5);assert(#h.intro==1 and #h.events==2)
 assert(arena:stop().ok and #arena:members()==0)
 for _,helper in ipairs(h.created)do assert(not helper.live)end
--- A refused first destroy can succeed during synchronous rollback, before the arena returns to the caller.
 enabled=true
+local neutral=arena:spawn(red,'neutral',1)
+assert(neutral.ok and neutral.escort_count==6,neutral.message)
+local separate=arena:members()
+assert(#separate==7 and separate[1].actor:GetAISpawnerInterface() and separate[1].formationGroup.nativeFormation)
+assert(arena:clearNeutral().ok and #arena:members()==0)
+local xue='/PBZCombatAsset/ActorData/Mobs/027_XiaoXue/BP_Monster_XiaoXue.BP_Monster_XiaoXue_C'
+local anchor=arena:spawn(xue,'blue',1)
+assert(anchor.ok and (anchor.escort_count or 0)==0,anchor.message)
+local xueLead=arena:members()[1]
+assert(xueLead.formationGroup.sharedHealthAnchor and #xueLead.actor.MobGroup.Members==1)
+local child=h.actor('/Test/Minion.Minion_C',{X=40,Y=0,Z=80})
+assert(arena:adoptSummon(child,xueLead.actor,'/Test/Minion.Minion_C','native completion').ok)
+local after=arena:members()
+assert(#after==2 and after[2].formationGroup==xueLead.formationGroup and after[2].summoner==xueLead.actor and not after[2].formation)
+assert(arena:stop().ok and #arena:members()==0)
+-- A refused first destroy can succeed during synchronous rollback, before the arena returns to the caller.
 local statics=h.options.statics()
 local begin=statics.BeginDeferredActorSpawnFromClass
 local attempts=0

@@ -66,6 +66,7 @@ local statics=object({
         for _,s in ipairs(spawned)do if s.actor.cls==cls and s.actor.alive then return s.actor end end
     end},'Default__GameplayStatics')
 local stage=Stages.new({log=function(s)lines[#lines+1]=s end,now=function()return now end,
+    fireBase=function(a,center)a.testBase=center;return center.Owner==a end,
     location=function(a)return locations[a] end,
     world=function()return activeWorld end,
     idleCompanion=function(actor)return idleCompanions[actor]==true end,
@@ -97,7 +98,7 @@ local stage=Stages.new({log=function(s)lines[#lines+1]=s end,now=function()retur
     unregisterHook=function(path,pre,post)assert(pre==7 and post==8);unhooked[#unhooked+1]=path;hooks[path]=nil end,
     saveData=function(id)return saves[id]~=nil end,
     targetsByTag=function(tag)assert(tag=='Targeting.Target.ZuoshangSword');local n=0;for _,s in ipairs(spawned)do if s.name:find('^BP_ZuoShang_GroundWeapon') and s.actor.alive and not s.actor.destroying then n=n+1 end end;return n end,
-    destroy=function(a)a.destroying=true;destroyed[#destroyed+1]=a end})
+    destroy=function(a)if a.refuseOnce then a.refuseOnce=nil;return end;a.destroying=true;destroyed[#destroyed+1]=a end})
 local function all()return table.concat(lines,'\n')end
 local function test(name,fn)fn();print('ok - '..name)end
 local transform={Translation={X=0,Y=0,Z=190},Rotation={X=0,Y=0,Z=0,W=1},Scale3D={X=1,Y=1,Z=1}}
@@ -247,6 +248,32 @@ test('a missing summon position places nothing',function()
     local r=stage:prepare(boss('BP_Monster_LengTu_C'),{},world)
     assert(r and not r.ok and #spawned==before and all():find('召唤位置不可读',1,true))
 end)
+test('two Fire Meteors resolve their own five marker classes even with an existing map marker',function()
+    local a,b=boss('BP_Monster_GuiChai_Red_C'),boss('BP_Monster_GuiChai_Red_C')
+    local start=#spawned
+    local map=object({},'map marker');mapActors.BP_Monster_GuiChai_Red_SummonPoint_02_C={map}
+    assert(stage:prepare(a,transform,world,true).ok)
+    local far={Translation={X=15000,Y=0,Z=190},Rotation=transform.Rotation,Scale3D=transform.Scale3D}
+    assert(stage:prepare(b,far,world,true).ok and #spawned==start+10,'second fire boss shared the first arena')
+    local lookup=hooks['/Script/Engine.GameplayStatics:GetActorOfClass'];assert(lookup)
+    local caller=object({GetAvatarActorFromActorInfo=function()return b end},'GA_GuiChai_Red_Passive_Summon_C')
+    for i=start+6,start+10 do
+        local v=spawned[i]
+        assert(lookup(nil,caller,v.actor.cls)==v.actor and v.actor.Owner==b)
+    end
+    caller.bIsActive=true;caller.SummonPoint_01=map
+    stage:firePoints(b,caller)
+    assert(caller.SummonPoint_01.Owner==b and caller.SummonPoint_02.Owner==b and caller.SnapPoint_01.Owner==b
+        and caller.SnapPoint_02.Owner==b and b.testBase.Owner==b and all():find('点位读回=4/4 黑板中心相符=true',1,true))
+    local solo=boss('BP_Monster_GuiChai_Red_C')
+    assert(stage:prepare(solo,transform,world,false).ok and #spawned==start+10)
+    local delayed=spawned[start+1].actor;delayed.refuseOnce=true
+    function delayed:GetClass()return self.cls end
+    stage:releaseActor(a);assert(not delayed.destroying and not spawned[start+6].actor.destroying)
+    now=now+2;stage:tick();assert(delayed.destroying and not spawned[start+6].actor.destroying)
+    stage:releaseActor(b);stage:releaseActor(solo);assert(map.alive)
+    mapActors.BP_Monster_GuiChai_Red_SummonPoint_02_C=nil
+end)
 test('火流星 gets his five markers from their own folder, with no phase marks or save ID',function()
     local before,lines0=#spawned,#lines
     local guichai=boss('BP_Monster_GuiChai_Red_C')
@@ -309,7 +336,8 @@ test('组织冥主：左殇 gets his 42 ground weapons, unseen until his move us
     weapons[1].actor.alive=false   -- one flew off
     zuoshang.alive=false;stage:tick()
     assert(all():find('地面武器 已移除=41 已不在（飞出去了或被游戏清掉）=1 仍在=0',1,true),all())
-    assert(#unhooked==1 and unhooked[1]==FLYUP and all():find('摘除用时显现挂钩 调用=true 本场显现=2',1,true),'the hook leaves with the last of them')
+    local flyReleases=0;for _,path in ipairs(unhooked)do if path==FLYUP then flyReleases=flyReleases+1 end end
+    assert(not hooks[FLYUP] and flyReleases==1 and all():find('摘除用时显现挂钩 调用=true 本场显现=2',1,true),'the hook leaves with the last of them')
 end)
 -- The save-repair button: 冷荼's old ID's checkpoint is cleared with her own ResetTags, she is born under it (what InitTags
 -- reads is the read-back), then moves to the mod's ID.

@@ -236,6 +236,18 @@ test('an arbitrary native walker boards an owned pole and restores the movement 
     assert(#h.area.ActivatedPoles==1 and h.area.ActivatedPoles[1]==h.anchor)
 end)
 
+test('first landing is planned only within a real jump of the carrier',function()
+    local h=fixture();local npc=enemy(h);local x=npc.at.X
+    npc.at.X=x+5000;h:tick();h:tick(1)
+    assert(#h.poles==0 and #npc.teleports==0,'do not reserve an unreachable pole or consume this head opportunity')
+    npc.at.X=x;h:board();assert(#h.resume==1 and npc.CharacterMovement.base==h.poles[1].SM_WoodPost_001)
+end)
+test('a first landing without support can return to ground and use another pole',function()
+    local h=fixture();local npc=enemy(h);h.noBase=true;h:board()
+    h:tick(1.5);h:tick();assert(#h.resume==0 and h.poles[1].gone)
+    h.noBase=false;h:tick(5.1);h:tick();h:tick(1.4);h:tick()
+    assert(#h.poles==2 and #h.resume==1 and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001)
+end)
 test('a rider waits for its own mount and only the carrier is moved',function()
     local h=fixture()
     local rider=enemy(h,0)
@@ -457,7 +469,11 @@ test('a staged pickup selects the newly registered pole at the native warp targe
     assert(#h.poles==0 and pole.Occupied)
     victim.hp=0;h.adapter:pickupEnded(npc,true)
     assert(h.challenge:holdsHead(npc,h.boss) and not h.challenge:holdsHead(other,h.boss))
-    npc.target=h.boss;npc.executing=false
+    npc.executing=false;h:tick(.15)
+    assert(pole.Occupied and combat.restored==1,'a just-finished cub still on the blackboard must not release the rewarded pole')
+    npc.target=nil;h:tick(.15)
+    assert(pole.Occupied and not pole.gone,'a one-tick gap before retarget must keep this wave and pole')
+    npc.target=h.boss
     h:tick();h:tick(1.4);h:tick()
     assert(combat.hops==1 and combat.landings==1 and npc.CharacterMovement.base==pole.SM_WoodPost_001)
     assert(#npc.teleports==0 and #h.resume==1)

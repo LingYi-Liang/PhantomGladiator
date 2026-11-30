@@ -4,14 +4,13 @@ local State={}
 local function rawValid(value)
     if value==nil then return false end
     local ok,valid=pcall(function() return value:IsValid() end)
-    return ok and valid==true
+    if ok and type(valid)=='boolean' then return valid end
 end
 function State.new(options)
     options=options or {};local self={library=nil,fn=nil,lastError=nil}
     local find=options.find or StaticFindObject
     local log=options.log or function() end
-    function self:check(object)
-        if not rawValid(object) then return false end
+    local function engineCheck(object)
         local typed,kind=pcall(function() return object:type() end)
         if typed and kind=='UScriptStruct' then return nil end
         if type(IsInGameThread)=='function' and not IsInGameThread() then return nil end
@@ -34,6 +33,16 @@ function State.new(options)
         if not self.ready then log('[EngineValidity] 已通过原生Kismet IsValid读取布尔结果；包装器有效不再等同于引擎对象仍存活');self.ready=true end
         self.lastError=nil
         return value
+    end
+    function self:check(object)
+        if not rawValid(object) then return false end
+        return engineCheck(object)
+    end
+    -- The roster retains ownership on an unreadable wrapper; a definite negative still retires it.
+    function self:tracked(object)
+        local valid=rawValid(object)
+        if valid~=true then return valid end
+        return engineCheck(object)~=false
     end
     return self
 end

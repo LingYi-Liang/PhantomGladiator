@@ -134,6 +134,7 @@ function Continuity.new(options)
         return executionTags(actor)
     end
     function self:actionBusy(actor)
+        if options.nativeOrder and options.nativeOrder(actor) then return true end
         if self:inExecution(actor)~=false then return true end
         local blocked=counts(actor,BUSY)
         if blocked~=false then return true end
@@ -141,6 +142,7 @@ function Continuity.new(options)
         local got,anim=call(mesh,'GetAnimInstance')
         if not got or not U.valid(anim)then return true end
         local ok,playing=call(anim,'IsAnyMontagePlaying')
+        if ok and playing==true then return true,'montage' end
         return not ok or playing~=false
     end
     local function brainOf(actor)

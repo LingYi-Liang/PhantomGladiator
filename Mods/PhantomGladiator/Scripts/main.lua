@@ -84,7 +84,7 @@ local function log(msg)
     elseif not runLogWarning then runLogWarning=true;print(MOD..' 独立运行日志写入未确认；UE4SS日志仍保留\n') end
 end
 if hookRegistry then hookRegistry.log=log end
-local BUILD = "v0.40.25"
+local BUILD = "v0.40.26"
 SpawnPolicy.loadTrials(Config.RuntimePath..'/spawn-trials.tsv',log)
 SpawnPolicy.enableAllCatalog()
 log('[SpawnPolicy] 用户开启全部目录尝试召唤；总量不设上限；运行时检查Actor继承和对象有效性')
@@ -593,7 +593,7 @@ local function SpawnViaAILib(cls, t, world, given, team)
 end
 
 -- leader: the unit an escort comes with; the escort takes its level, as a map group shares its domain's.
-local function FinishSpawnViaAILib(pawn,t,world,leader,replacing)
+local function FinishSpawnViaAILib(pawn,t,world,leader,replacing,fireMode)
     if not summonActorLive(pawn) or not safeValid(world) then return false,"Actor/World无效或Actor正在销毁，保留清理记录" end
     local route=spawnRoutes[pawn]
     if route~='npc' and route~='actor' then return false,'生成路径未登记，保留清理记录' end
@@ -635,8 +635,14 @@ local function FinishSpawnViaAILib(pawn,t,world,leader,replacing)
     end
     -- 冷荼's abilities find her arena by class; its markers go around her before she starts (boss_stages.lua).
     if route=='npc' and bossStages then
-        local placed,placeError=pcall(function()bossStages:prepare(pawn,t,world)end)
-        if not placed then log('[BossStage] 出生前失败: '..tostring(placeError)) end
+        local placed,result=pcall(function()
+            if fireMode==nil and arenaSupport.entourage then fireMode=arenaSupport.entourage:fireMode(pawn) end
+            return bossStages:prepare(pawn,t,world,fireMode)
+        end)
+        if not placed then
+            log('[BossStage] 出生前失败: '..tostring(result))
+            if UEObserve.className(pawn)=='BP_Monster_GuiChai_Red_C' then return false,'火流星的召援配置未能就绪' end
+        elseif result and result.required and not result.ok then return false,'火流星的专属召援点未能就绪' end
     end
     local lib=route=='npc' and GetAILib() or StaticFindObject('/Script/Engine.Default__GameplayStatics')
     if not summonActorLive(pawn) or not safeValid(lib) or not safeValid(world) then
@@ -1520,13 +1526,19 @@ spectator=SpectatorMode.new({log=log,valid=engineValid,getPlayer=GetPlayerPawn,p
         end
         return out
     end})
+function arenaSupport:stageUntargetable(actor)
+    return (bossStages and bossStages:untargetable(actor)) or (self.swordFormation and self.swordFormation:ritualHidden(actor)) or false
+end
+function arenaSupport:orderBusy(actor)
+    return self:combatPhaseBusy(actor) or (self.swordFormation and self.swordFormation:ownsOrder(actor)) or false
+end
 function arenaSupport:combatPhaseBusy(actor)
     return (self.menghuaPhase and self.menghuaPhase:busy(actor)) or
         (self.swordFormation and self.swordFormation:supportingActor(actor)) or false
 end
-arena=ArenaController.new({catalog=npcCatalog,log=log,valid=engineValid,name=objectName,now=GameSeconds,
+arena=ArenaController.new({catalog=npcCatalog,log=log,valid=function(actor)return engineObjectState:tracked(actor)end,name=objectName,now=GameSeconds,
     onCompanionSummoned=function(...)if panelRuntime and panelRuntime.squad then panelRuntime.squad:added(...) end end,
-    phaseBusy=function(actor)return arenaSupport:combatPhaseBusy(actor)end,
+    phaseBusy=function(actor)return arenaSupport:orderBusy(actor)end,
     actorKey=function(actor) checked(actor);return actor:GetAddress() end,
     hp=function(actor) if spawnRoutes[actor]=='actor' then return nil end;return GetHP(actor) end,
     hasCombatHealth=function(actor) return spawnRoutes[actor]~='actor' end,
@@ -1563,7 +1575,7 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=engineValid,name=obj
         local okTag,name=pcall(function()return FNameToString(ai.CurrentStateTag.TagName)end)
         return okTag and (name=='None' or name=='')
     end,
-    untargetable=function(actor)return bossStages~=nil and bossStages:untargetable(actor)end,
+    untargetable=function(actor)return arenaSupport:stageUntargetable(actor)end,
     preferredTargets=function(actor,team,currentKey)return arenaSupport.lionWave:preferred(actor,team,currentKey)end,
     phaseBlocksAim=function(actor,target)return arenaSupport.lionWave:blocksAim(actor,target)end,
     targetProtected=function(actor)return arenaSupport.combatContinuity and arenaSupport.combatContinuity:protected(actor)end,
@@ -1575,7 +1587,10 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=engineValid,name=obj
             and UEObserve.key(arenaSupport.hunNativeTarget(actor,true))==UEObserve.key(target)
             and HatredListContains(GetHatredComp(actor),target)==true
     end,
-    actionBusy=function(actor)return arenaSupport.combatContinuity and arenaSupport.combatContinuity:actionBusy(actor)or false end,
+    actionBusy=function(actor)
+        if arenaSupport.combatContinuity then return arenaSupport.combatContinuity:actionBusy(actor) end
+        return true
+    end,
     waitForTarget=function(actor,target)return arenaSupport.combatContinuity:wait(actor,target)end,
     resumeIntent=function(actor)return arenaSupport.combatContinuity:resume(actor)end,
     maintainTarget=function(actor,target)return arenaSupport.combatContinuity:maintain(actor,target)end,
@@ -1594,6 +1609,8 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=engineValid,name=obj
         return onGround~=nil and not (arenaSupport.lionNPC and arenaSupport.lionNPC:keepsMovement(actor,classPath))
             and onGround:free(actor,target)
     end,
+    groundCheckClass=require('changhong_ground').actorPath,
+    resumeGroundCheck=function(actor,path,current)return arenaSupport.changhongGround:resume(actor,path,current)end,
     getPlayer=GetPlayerPawn,getWorld=GetCurrentWorld,getLocation=GetLocation,
     getForward=function(actor) checked(actor); return actor:GetActorForwardVector() end,
     spawnClass=SpawnViaAILib,
@@ -1606,7 +1623,8 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=engineValid,name=obj
     quarantineCompanion=function(actor)
         if not summonActorLive(actor) then return end
         local ai=GetAIComp(actor);if safeValid(ai) then ai:StopAI() end
-        if summonActorLive(actor) then actor:SetActorEnableCollision(false);actor:SetActorHiddenInGame(true) end
+        if summonActorLive(actor) then actor:SetActorEnableCollision(false) end
+        if summonActorLive(actor) then actor:SetActorHiddenInGame(true) end
     end,
     activate=function(actor,unitPath,team,escort,spec)
         if spawnRoutes[actor]=='actor' then return safeValid(actor),'通用Actor初始化完成；未调用PBZ战斗AI，不保证具有血量或战斗能力' end
@@ -2064,6 +2082,8 @@ end
 onGround=require('on_ground').new({log=log,location=GetLocation,ground=GroundZ,label=objectName,player=GetPlayerPawn,world=function()return GetCurrentWorld()end,
     anchor=function()return arenaSupport.spawnSpot and arenaSupport.spawnSpot:anchor() end,
     name=function(text)return FName(text)end})
+arenaSupport.changhongGround=require('changhong_ground').new({log=log,aiOf=GetAIComp,world=GetCurrentWorld,
+    location=GetLocation,name=FName,find=StaticFindObject})
 -- A straight line through the world: where it hits and which way that surface faces, for the summon spot and the view.
 -- Starting inside something solid reads as Distance 0.
 -- channel: ETraceTypeQuery, 0 = visibility (the default), 1 = camera.
@@ -2153,6 +2173,17 @@ arenaSupport.lionNPC=require('lion_npc').new({challenge=arenaSupport.lionWave,lo
     end})
 -- Staged bosses: the markers of their own arena placed around them, and their phase marks logged (boss_stages.lua).
 bossStages=BossStages.new({log=log,location=GetLocation,isDestroying=actorIsDestroying,player=GetPlayerPawn,hp=GetHP,
+    inGameThread=IsInGameThread,firePassive=function(ability)if arenaSupport.entourage then arenaSupport.entourage:passive(ability) end end,
+    fireBase=function(actor,center)
+        local board=UEObserve.field(GetAIComp(actor),'BlackboardComponent')
+        local lib=StaticFindObject('/Script/SGameAI.Default__SGameAIFunctionLibrary')
+        if not safeValid(board) or not safeValid(lib) or not safeValid(center) then return false end
+        local key={TagName=FName('AI.BlackboardKey.Object.AssignBaseActor')}
+        if UEObserve.key(UEObserve.unwrap(lib:GetValueAsObjectByTag(board,key)))~=UEObserve.key(center) then
+            lib:SetValueAsObjectByTag(board,key,center)
+        end
+        return UEObserve.key(UEObserve.unwrap(lib:GetValueAsObjectByTag(board,key)))==UEObserve.key(center)
+    end,
     world=GetCurrentWorld,
     idleCompanion=function(actor)return arenaSupport:canMoveCompanionCenter(actor)end,
     onUsed=function(actor)if playerAim then playerAim:lockAbilityOf(actor) end end,
@@ -2288,11 +2319,12 @@ arenaSupport.summonKeep=require('summon_keep').new({log=log,members=ArenaMembers
 -- A fighter locked on a boss the game keeps out of reach is moved to its opponent (lock_release.lua).
 arenaSupport.lockRelease=require('lock_release').new({log=log,
     actionBusy=function(actor)return arenaSupport.combatContinuity:actionBusy(actor)end,
-    untargetable=function(actor)return bossStages~=nil and bossStages:untargetable(actor)end})
+    untargetable=function(actor)return arenaSupport:stageUntargetable(actor)end})
 companions=Companion.new({log=log,busy=function(actor)
     local r=arenaSupport.companionManager and arenaSupport.companionManager:lookup(actor)
     return r and (r.swapping or r.blocked or r.pose or r.waiting or r.lease) or arenaSupport.menghuaPhase:busy(actor)
-        or arenaSupport.lionNPC:engaged(actor) or arenaExecutions and arenaExecutions:participant(actor)
+        or arenaSupport.lionNPC:engaged(actor) or arenaSupport.swordFormation and arenaSupport.swordFormation:ownsOrder(actor)
+        or arenaExecutions and arenaExecutions:participant(actor)
         or arenaSupport.teleport and arenaSupport.teleport:relocating() or false
 end,beforeRecall=function(actor)
     return not arenaSupport.companionManager or arenaSupport.companionManager:prepareRecall(actor)
@@ -2338,6 +2370,7 @@ funFeatures=FunFeatures.new({log=log,path=Config.RuntimePath,getPlayer=GetPlayer
     ready=function()return runtimeSession:status().game_ready==true end,paused=function()return freeCamera:isActive()end})
 -- 不倒下: units of a switched-on team keep a health floor; after a reload the journal frees the old ones.
 immortalTeams=ImmortalTeams.new({log=log,path=Config.RuntimePath,members=ArenaMembers,collect=CollectNPCs,hp=GetHP,
+    confirmedDead=function(actor)return (onGround:tagCount(actor,'CharacterState.Dead') or 0)>0 end,
     isDestroying=actorIsDestroying,
     ready=function()return runtimeSession:status().game_ready==true end})
 -- The fight time at the top centre of the game screen, when switched on in the app (battle_clock_hud.lua).
@@ -2423,7 +2456,8 @@ arenaSupport.hunStats=StatMatch.new({path=Config.RuntimePath,log=log,tag='[HunSt
 arenaSupport.hunStatFields={};for _,field in ipairs(require('character_stats').allFields)do arenaSupport.hunStatFields[field]=true end
 arenaSupport.combatContinuity=require('combat_continuity').new({log=log,clock=LiveSeconds,world=GetCurrentWorld,
     executionParticipant=function(actor)return arenaExecutions and arenaExecutions:participant(actor)end,
-    stageUntargetable=function(actor)return bossStages and bossStages:untargetable(actor)end,
+    stageUntargetable=function(actor)return arenaSupport:stageUntargetable(actor)end,
+    nativeOrder=function(actor)return arenaSupport.swordFormation and arenaSupport.swordFormation:ownsOrder(actor) end,
     context=function()return arena:intentContext()end,
     deferTargetHold=true,
     hp=GetHP,aiOf=GetAIComp,hatredOf=GetHatredComp,hates=HatredListContains,addHatred=AddHatred,
@@ -2487,7 +2521,7 @@ combatLock=CombatLock.new({log=log,members=ArenaMembers,aiOf=GetAIComp,hatredOf=
     finalDeath=function(actor,wholeGroup)return arenaSupport:finalDeath(actor,wholeGroup)end,
     forgetTargets=function(actor,corpses,team)return arenaSupport.lockRelease:forgetDefeated(actor,corpses,team)end,
     guard=arenaSupport.aggroGuard,inGameThread=IsInGameThread,
-    phaseBusy=function(actor)return arenaSupport:combatPhaseBusy(actor)end,
+    phaseBusy=function(actor)return arenaSupport:orderBusy(actor)end,
     hates=HatredListContains,vehicles=function(members)return mounts and mounts:vehicles(members) or {} end,
     -- Called inside the game's transition; the send-back runs on the next game-thread tick instead.
     defer=ExecuteInGameThread,context=function()return arena:intentContext()end,
@@ -2629,6 +2663,7 @@ playerAim=require('player_aim').new({log=log,members=ArenaMembers,statics=GetGam
     boundaryCharacter=function(context,index)return arenaSupport.yubiArena:character(context,index)end,
     formationPlayerLookup=function(ability)return arenaSupport.swordFormation:localPlayerLookup(ability)end,
     formationCast=function(ability,name)arenaSupport.swordFormation:started(ability,name)end,
+    formationSupportTarget=function(ability,target)return arenaSupport.swordFormation:keepsSupportTarget(ability,target)end,
     xukongCast=function(actor,name)arenaSupport.xukongPipa:started(actor,name)end,
     boundaryPending=function()return arenaSupport.yubiArena:hasPending()end,
     phaseBusyKey=function(key)return arenaSupport.menghuaPhase:busyKey(key) or arenaSupport.swordFormation:supporting(key)end,
@@ -2666,22 +2701,34 @@ arenaSupport.companionPassage=require('companion_passage').new({log=log,path=Con
     mount=function(actor)return UEObserve.field(UEObserve.field(actor,'BP_SGameDriverComponent'),'DrivingVehicle')end})
 -- What a unit's card says (unit_rules.lua), and 琴女's 虚化, which nothing an NPC does can break (phantom_break.lua).
 arenaSupport.swordFormation=require('huashan_formation').new({world=GetCurrentWorld,statics=GetGameplayStatics,
-    hp=GetHP,aiOf=GetAIComp,location=GetLocation,log=log,now=GameSeconds,retryClock=os.clock,
+    ground=GroundZ,
+    hp=GetHP,aiOf=GetAIComp,location=GetLocation,log=log,now=GameSeconds,retryClock=os.clock,inGameThread=IsInGameThread,
     opponent=function(actor)return arena:aggroOpponent(actor)end,
     companionOpponent=function(actor)return arenaSupport:skillOpponent(actor,'companion')end,
+    entouragePassive=function(ability)if arenaSupport.entourage then arenaSupport.entourage:passive(ability) end end,
+    neutralOpponent=function(actor)
+        local ai=GetAIComp(actor)
+        local board=UEObserve.field(ai,'BlackboardComponent')
+        local lib=StaticFindObject('/Script/SGameAI.Default__SGameAIFunctionLibrary')
+        if UEObserve.key(UEObserve.field(ai,'Pawn'))~=UEObserve.key(actor) or not safeValid(board) or not safeValid(lib) then return end
+        local ok,target=pcall(function()return UEObserve.unwrap(lib:GetValueAsObjectByTag(board,{TagName=FName('AI.BlackboardKey.Object.TargetActor')}))end)
+        if ok and safeValid(target) and ReadRelation(actor,target)==HOSTILE then return target end
+    end,
     companionFighting=function(actor)
         local item=UEObserve.field(GetAIComp(actor),'CurrentStateTag')
         local value=UEObserve.struct(item,'TagName')
         if value==nil then return nil end
         local tag=FNameToString(value)
-        return tag=='AI.State.Combat' or tag:sub(1,#'AI.State.Combat.')=='AI.State.Combat.'
+        if tag=='AI.State.Combat' or tag:sub(1,#'AI.State.Combat.')=='AI.State.Combat.' then return true end
+        if tag=='AI.State.Idle' or tag:sub(1,#'AI.State.Idle.')=='AI.State.Idle.' then return false end
     end,
     busy=function(actor)return arenaSupport.combatContinuity:actionBusy(actor)end})
-arenaSupport.entourage=require('boss_entourage').new({nativeAssignment=function(task,actor)arenaSupport.swordFormation:observe(task,actor)end,
+arenaSupport.entourage=require('boss_entourage').new({xuePool=function(actor)return arenaSupport.swordFormation:xuePool(actor)end,nativeAssignment=function(task,actor)arenaSupport.swordFormation:observe(task,actor)end,
     adopt=function(child,parent,path)
     local result=arena:adoptSummon(child,parent,path,'原生召唤完成回调')
     if not result.ok then log('[Entourage] 队员接管未确认 '..tostring(result.message)) end
-end,world=GetCurrentWorld,hp=GetHP,find=StaticFindObject,register=RegisterHook,unregister=UnregisterHook,log=log,now=os.clock})
+end,firePoints=function(actor,ability)if bossStages then bossStages:firePoints(actor,ability) end end,
+    world=GetCurrentWorld,hp=GetHP,find=StaticFindObject,register=RegisterHook,unregister=UnregisterHook,log=log,now=os.clock})
 arenaSupport.unitRules=require('unit_rules').new({log=log,path=Config.RuntimePath})
 arenaSupport.xukongPipa=require('xukong_pipa').new({log=log,members=ArenaMembers,clock=LiveSeconds,
     mapOpponent=function(actor)
@@ -2864,7 +2911,7 @@ arenaSupport.companionNative=require('companion_native').new({path=Config.Runtim
     session=function()local s=runtimeSession:status();return s.game_session,s.game_ready end,now=function()return GameSeconds() or 0 end,
     blocked=function(actor)return freeCamera:isFrozen() or arenaSupport.teleport:relocating()
         or arenaSupport.combatContinuity:inExecution(actor)~=false or arenaSupport.menghuaPhase:busy(actor)
-        or arenaSupport.lionNPC:engaged(actor) end,
+        or arenaSupport.lionNPC:engaged(actor) or arenaSupport.swordFormation:ownsOrder(actor) end,
     actionBusy=function(actor)return arenaSupport.combatContinuity:actionBusy(actor)end,
     owned=function(actor)return arena:ownsDirectCompanion(actor)end,
     target=function(actor)return companionTargets:inspect(actor)end,

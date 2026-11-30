@@ -64,6 +64,7 @@ local c=Companion.new({log=function(s)lines[#lines+1]=s end,getPlayer=function()
     getLocation=function(a)return locations[a] or {X=0,Y=0,Z=0} end})
 local function all()return table.concat(lines,'\n')end
 local function test(name,fn)fn();print('ok - '..name)end
+if arg[2]=='fixture' then return {unit=unit,object=object,player=player,world=world,companion=Companion} end
 test('idle support samples the roster once and avoids player queries with no companions',function()
     local rosterReads,playerReads=0,0
     local idle=Companion.new({members=function()rosterReads=rosterReads+1;return {}end,

@@ -1,5 +1,226 @@
 // Cumulative notes after each stable base. Each paragraph part is available from its first beta build.
 window.PG_PREVIEW_NOTES = {
+  "0.40.25": {
+    "title": {
+      "zh": "神医剧情祭阵、七星剑阵与舞狮首跳",
+      "en": "The healer’s ritual, Seven Stars formation and lion pole jumps"
+    },
+    "added": [
+      [
+        {
+          "since": 1,
+          "zh": "神医谢秋冬卡片新增「剧情祭阵」。默认仍为单体，切换后重新召唤，会带出后街原版阵容中的六名祭品和三名护卫。神医用原版悬空仪式从祭品身上回血，祭品耗尽后转入地面战斗。神医先倒下时，存活祭品会解除这次仪式的战斗限制。",
+          "en": "Xie Qiudong’s card now offers the Backstreet story ritual. Solo is the default. Select Story ritual and summon him again to bring six offerings and three guards. His native ritual keeps him aloft and draws health from the offerings. Once they are spent, he returns to ground combat. If he falls first, surviving offerings are released from the ritual and can fight.",
+          "legacy": {
+            "zh": "谢秋冬可选单体或剧情祭阵，剧情版有六名祭品和三名护卫。",
+            "en": "Qiudong solos or brings 6 offerings and 3 guards."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "火流星可以选择「单体」或「原版援军」，重新召唤后生效。默认沿用原版援军，招式可以召来两名双刀鬼差。",
+          "en": "Fire Meteor can fight solo or call his two twin-blade wardens through his native move. Reinforcements remain the default. The choice applies to the next summon.",
+          "legacy": {
+            "zh": "火流星可选单体或原版援军。",
+            "en": "Fire Meteor can go solo or call aid."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "活铜人·拳新增「单只／三拳阵」。选三拳阵会一次召齐三名拳铜人。",
+          "en": "The bronze fist fighter can be summoned alone or as a trio from its card.",
+          "legacy": {
+            "zh": "活铜人可单只或三人成阵。",
+            "en": "Summon one bronze fighter or three."
+          }
+        }
+      ],
+      [
+        {
+          "since": 6,
+          "zh": "顶栏新增「重要通知」，点开可阅读作者关于后续更新和维护安排的说明。",
+          "en": "Open Important notice in the top bar for a note from the author about future updates and maintenance.",
+          "legacy": {"zh": "新增作者通知。", "en": "Author notice."}
+        },
+        {
+          "since": 8,
+          "zh": "通知底部并排显示两张照片，并注明图片仅用于占位。",
+          "en": "The notice now shows two photos side by side with a caption explaining that they are placeholders.",
+          "legacy": {"zh": "双图。", "en": "Photos."}
+        }
+      ]
+    ],
+    "combat": [
+      [
+        {
+          "since": 1,
+          "zh": "七星剑阵大师兄和阿瑾带队时，开场前先核对同组在场弟子。普通追敌和自动跟随会让弟子做完原版阵法或合击指令。无阵营召唤也会建立独立队伍。后续用哪一招仍由原版 AI 选。",
+          "en": "When the Seven Stars chief disciple or Jin leads a squad, the opener checks which disciples belong to that group. Regular pursuit and companion following give way to native formation and combo orders. No-team summons now form their own group too. The original AI chooses subsequent moves.",
+          "legacy": {
+            "zh": "大师兄和阿瑾先点齐弟子再起手，阵法和合击期间保留原版指令。",
+            "en": "Both leaders keep squad orders."
+          }
+        }
+      ],
+      [
+        {
+          "since": 1,
+          "zh": "大师兄消耗自身生命，可让同组符合条件、未被处决的倒地白衣弟子起身，两种起身动作都按弟子自身的生命上限持续回血。弟子也有献血治疗主将的招式。两种技能都保留原版选中的队友。",
+          "en": "The chief disciple can spend his own health to raise eligible fallen white-robed disciples who have escaped execution. Both get-up moves heal the disciple over time based on that disciple’s maximum health. Disciples can also sacrifice their own health to heal their leader. These abilities keep their native allied targets.",
+          "legacy": {
+            "zh": "复起和献血保留原版友方目标。",
+            "en": "Revival and healing keep their allied targets."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "同侧手动放齐三名拳铜人也会建立原版战斗组。每组三人各自接令，原版 AI 选择合击时机。",
+          "en": "Three bronze fist fighters placed separately on the same side can also form a native group. Each trio receives its own orders and the game AI chooses its combos.",
+          "legacy": {
+            "zh": "手摆三拳铜人也可配合。",
+            "en": "Three bronze singles can team up."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "谢秋冬的剧情祭阵会核对原版左右悬空动作。祭品仍在而动作未启动时，会有限重试原版仪式技能。最后一名祭品耗尽后由原版收招。",
+          "en": "Xie Qiudong’s story ritual now checks the native hover animation and can retry it while offerings remain. The native ending takes over when the last offering is gone.",
+          "legacy": {
+            "zh": "谢秋冬祭阵补查悬空动作。",
+            "en": "Qiudong’s ritual checks its native hover."
+          }
+        }
+      ]
+    ],
+    "fixes": [
+      [
+        {
+          "since": 1,
+          "zh": "小雪开启带队后会建立自己的共享血池。原版召唤被动就绪后，可从七种小怪里召出最多四名。已有队员或正在出生时会等待，避免几只小雪同场时重复召唤。",
+          "en": "Xiaoxue now gets her own shared-health group when summoned with her entourage. Once ready, her native passive can bring in up to four minions from seven variants. The helper checks for living or pending summons before sending a request.",
+          "legacy": {
+            "zh": "小雪独立血池，最多四名小怪。",
+            "en": "Xiaoxue’s own HP pool supports four minions."
+          }
+        }
+      ],
+      [
+        {
+          "since": 1,
+          "zh": "烈焰最后一舞中，拿到狮头的 NPC 在索敌还停在最后一只小舞狮、或暂时没有目标时，会短暂保留首跳的木桩。首跳选可达桩，按跳跃动作移动。落点没有支撑时可落地换方向重试，最多两次。",
+          "en": "In Flame’s Last Dance, the fighter who earns the lion head briefly keeps the first pole while its target is still the defeated cub or temporarily empty. It heads for a reachable pole along the jump arc. A failed landing can return to the ground and retry from another direction up to twice.",
+          "legacy": {
+            "zh": "舞狮首跳等待换敌，落点无支撑可重试。",
+            "en": "Lion-head winners can retry pole landings."
+          }
+        }
+      ],
+      [
+        {
+          "since": 1,
+          "zh": "本轮已用自动化用例核对治疗目标、派阵、两支队伍同时在场、清场和首跳重试。悬空演出、血条变化、弟子实际合招和复杂地形落桩仍待游戏内复核。",
+          "en": "Automated tests cover healing targets, formation orders, concurrent groups, cleanup and jump retries. The floating ritual, visible HP changes, live combos and landings on uneven terrain still need in-game verification.",
+          "legacy": {
+            "zh": "悬空、血条、合招和复杂地形首跳待实机确认。",
+            "en": "Ritual, HP, combos and landings await testing."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "两只火流星带援军同场时分别使用自己的出生点、入场落点和中心，按所属火流星单独清理。",
+          "en": "Two Fire Meteors with reinforcements now use separate spawn points, arrival points and centers. Each set is cleaned up with its owner.",
+          "legacy": {
+            "zh": "火流星各用自己的召援点。",
+            "en": "Fire Meteors use separate summon markers."
+          }
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "修复龙柱第五战魔渊在自定义杀气上限较高时，卡片选择「锁血后打死」仍停在原版终局血线的问题。",
+          "en": "Fixed the fifth Dragon Pillar Moyuan staying at his native final health floor with a high custom Sha-Chi maximum and the card set to defeat him at the floor.",
+          "legacy": {
+            "zh": "修复魔渊高杀气锁血。",
+            "en": "Fixed Moyuan’s high Sha-Chi death floor."
+          }
+        }
+      ],
+      [
+        {
+          "since": 3,
+          "zh": "修复召唤按钮下方一直显示“正在同步到游戏”的问题。目录晚到或选择未确认时，助手会重试当前角色、阵营和数量。持续失败会显示原因或重试入口。点击召唤仍只按本次指令出兵。",
+          "en": "Fixed the summon dock spinning indefinitely. The assistant retries the current unit, side and count when the catalog arrives late or the game does not confirm them. If it still cannot confirm the selection, the dock offers a retry. Retrying a selection only updates the hotkey setting.",
+          "legacy": {
+            "zh": "修复召唤选择一直转圈。",
+            "en": "Summon selection can recover and retry."
+          }
+        }
+      ],
+      [
+        {
+          "since": 3,
+          "zh": "修复“不倒下”暂时加锁失败后，同一单位一直失去保护的问题。锁血会退避重试，满血时也会定期核对实际下限。关闭保护或存活单位离场时恢复原下限，包括不足 1 点的血线。战场区分别显示当前待加锁及待还原的单位。",
+          "en": "Undying now retries a temporary lock failure on the same fighter and periodically checks the effective floor even at full health. Switching it off or removing a living fighter restores the original floor, including fractional HP. The field shows units awaiting protection or restoration separately.",
+          "legacy": {
+            "zh": "不倒下会重试并还原小数血线。",
+            "en": "Undying retries locks and restores fractional floors."
+          }
+        }
+      ],
+      [
+        {
+          "since": 4,
+          "zh": "修复双阶段沐小葵在战斗中变成铁玉女王、或脱战恢复少主时可能消失的问题。现在先确认新形态的生命、杀气和战斗目标，再接替原来的随从。即使旧形态晚一些退场，新形态也可以继续跟随和召回。多名沐小葵分别管理各自的形态和替身。",
+          "en": "Fixed dual-form Mu Xiaokui disappearing when transforming into the Queen of Iron and Jade in combat or returning to her first form afterward. The new form takes over once its health, Sha-Chi and combat target are confirmed. It can still follow or be recalled if the old form takes longer to disappear. Each companion manages its own forms and helpers.",
+          "legacy": {
+            "zh": "修复双阶段沐小葵换形态时消失。",
+            "en": "Fixed Mu vanishing on form changes."
+          }
+        }
+      ],
+      [
+        {
+          "since": 5,
+          "zh": "修复绝望剑意和红衣女剑客（剑阵版）卡片的「配合阵容」开关报错。任选一方开启后重新召唤，会带出另一名搭档。关闭后重新召唤即为单人。",
+          "en": "Fixed the entourage switch on Sword of Despair and Red’s Sword Formation variant. Turn it on and summon either fighter again to bring their partner. Turn it off for a solo summon.",
+          "legacy": {
+            "zh": "修复两张剑阵卡的配合开关。",
+            "en": "Fixed both sword-pair switches."
+          }
+        }
+      ],
+      [
+        {
+          "since": 5,
+          "zh": "雷电枪骑（长鸿二阶段）在擂台上贴地悬停、挨打却不接战时，如果脚下可以站立，助手会让原版地面检查解除它施加的冻结。受击动作可以播完，随后由原版 AI 接战。满血也能恢复。",
+          "en": "When Chang Hong’s second form hovers just above a walkable floor and stays idle under attack in the arena, his native fall-safety script can now release its freeze even at full health. Hit reactions finish normally and his AI can resume fighting.",
+          "legacy": {
+            "zh": "长鸿二阶段贴地冻结时可恢复接战。",
+            "en": "Chang Hong P2 can thaw near the floor."
+          }
+        }
+      ],
+      [
+        {
+          "since": 7,
+          "zh": "随从近距离被墙、柱子或矮栏挡住时，「自动脱困传送」会给它时间绕路。跟随或追敌仍无进展，并再次确认被障碍挡住时，会把这名随从召回玩家一侧的可站立位置。召回后核对实际落点。首领战仍可手动召回。",
+          "en": "Automatic rescue now checks for walls, pillars and low barriers when a companion stops following or pursuing an enemy nearby. It gives the companion time to find a route. If the obstacle still blocks it, the helper recalls that companion to a walkable spot on your side and verifies the landing. Manual recall remains available during boss fights.",
+          "legacy": {"zh": "修复随从隔着障碍漏召回。", "en": "Rescue companions stuck behind cover."}
+        }
+      ]
+    ]
+  },
   "0.40.24": {
     "title": {
       "zh": "随从队伍恢复与 11 月 28 日补丁适配",
@@ -552,8 +773,8 @@ window.PG_PREVIEW_NOTES = {
       [
         {
           "since": 3,
-          "zh": "修复随从卡在战斗状态后站着不动的问题。卡住时重试追敌，目标消失后重新索敌或跟随玩家。",
-          "en": "Fixed stalled companions. They retry pursuit, seek a new enemy or follow the player when a target is gone.",
+          "zh": "~~修复随从卡在战斗状态后站着不动的问题。~~卡住时重试追敌，目标消失后重新索敌或跟随玩家。",
+          "en": "~~Fixed stalled companions.~~ They retry pursuit, seek a new enemy or follow the player when a target is gone.",
           "legacy": {
             "zh": "卡住的随从重试追敌或跟随。",
             "en": "Stalled companions resume pursuit or follow."
@@ -1046,10 +1267,10 @@ window.PG_PREVIEW_NOTES = {
         },
         {
           "since": 10,
-          "zh": "随从挑战地图原版烈焰时会优先索敌同一组小狮子。用原版处决拿到最后一只的狮头后，可上桩和烈焰对射。荒行子随从的链刃确认命中普通地图敌人后，可按原版时机处决，锁血与不可处决的目标仍受保护。大师兄的绝望剑意与红衣女剑客的剑阵版可开启「配合阵容」组成原版小队。骑兵随从的坐骑会接收已确认的敌人。碧海残躯、荡秽和武轩跟随离开召唤点后，会在脱战时核对新落点，再更新各自的技能中心。玉鼎的抓技保护也覆盖已锁血的对应地图首领。地图实战待验证。",
-          "en": "Companions fighting Flame in the story encounter prioritize the cubs from that encounter. Finishing the last cub with the native execution and taking its head lets them climb a pole and trade fire with Flame. Huangxingzi can execute eligible map enemies on a confirmed chain-blade hit, respecting health locks and execution immunity. Sword of Despair and the formation swordswoman can summon as their original squad. Cavalry companions pass confirmed targets to their mounts. Bihai, Danghui and Wuxuan can reposition their private ability anchors after following the player and leaving combat. Yu Ding's grabs respect the corresponding map bosses' phase locks. Field combat still needs an in-game check.",
+          "zh": "随从挑战地图原版烈焰时会优先索敌同一组小狮子。用原版处决拿到最后一只的狮头后，可上桩和烈焰对射。荒行子随从的链刃确认命中普通地图敌人后，可按原版时机处决，锁血与不可处决的目标仍受保护。~~大师兄的绝望剑意与红衣女剑客的剑阵版可开启「配合阵容」组成原版小队。~~骑兵随从的坐骑会接收已确认的敌人。碧海残躯、荡秽和武轩跟随离开召唤点后，会在脱战时核对新落点，再更新各自的技能中心。玉鼎的抓技保护也覆盖已锁血的对应地图首领。地图实战待验证。",
+          "en": "Companions fighting Flame in the story encounter prioritize the cubs from that encounter. Finishing the last cub with the native execution and taking its head lets them climb a pole and trade fire with Flame. Huangxingzi can execute eligible map enemies on a confirmed chain-blade hit, respecting health locks and execution immunity. ~~Sword of Despair and the formation swordswoman can summon as their original squad.~~ Cavalry companions pass confirmed targets to their mounts. Bihai, Danghui and Wuxuan can reposition their private ability anchors after following the player and leaving combat. Yu Ding's grabs respect the corresponding map bosses' phase locks. Field combat still needs an in-game check.",
           "legacy": {
-            "zh": "随从烈焰挑战、铡刀与剑偶编队。",
+            "zh": "随从烈焰挑战、铡刀~~与剑偶编队~~。",
             "en": "Pole duel and finishers."
           }
         },

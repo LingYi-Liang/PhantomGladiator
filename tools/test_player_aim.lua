@@ -54,7 +54,7 @@ local function harness()
             opponentOf=function(key)return h.targets[key] end,companionTargetOf=h.mapEnemy and function()return h.mapEnemy end,
             phaseAimOpponent=h.phaseAimOpponent,
             hp=h.hp,inGameThread=function()return true end,attackFlash=h.attackFlash,readRelation=h.readRelation,
-            formationPlayerLookup=h.formationPlayerLookup,formationCast=h.formationCast,
+            formationPlayerLookup=h.formationPlayerLookup,formationCast=h.formationCast,formationSupportTarget=h.formationSupportTarget,
             abilityTargets=function()return h.abilityTargets end,player=function()return h.player end,
             actorOf=function(key)for _,m in ipairs(h.members)do if tostring(m.actor.GetAddress())==key then return m.actor end end end,
             paused=function()return h.paused end,phaseBusyKey=h.phaseBusyKey,phaseBusy=h.phaseBusy})
@@ -95,6 +95,26 @@ test('only the C4 warning action of a fighting unit gets an NPC instead of the p
     skill=object('GA_Other_C');assert(h.ask('pawn',warning)==h.player)
     skill=object('GA_MBoss_Skill_02_C4_C');avatar=h.player;assert(h.ask('pawn',warning)==h.player)
     avatar=blue;h.paused=true;assert(h.ask('pawn',warning)==h.player)
+end)
+
+test('native healing and revival locks survive the generic ally aim correction before montage startup',function()
+    local h=harness();local leader,disciple,enemy=h.unit('blue'),h.unit('blue'),h.unit('red')
+    for _,a in ipairs({leader,disciple,enemy})do a.RootComponent=object('Mesh',{GetOwner=function()return a end}) end
+    local victim=disciple
+    local ability=object('GA_HuaShan_Troop_Resurrection_C',{GetAvatarActorFromActorInfo=function()return leader end})
+    h.formationSupportTarget=function(skill,target)return skill==ability and target==victim end
+    h.fighting=true;h.targets[key(leader)]=enemy
+    local aim=h.new();aim:tick()
+    local old=FName;FName=function(s)return s end
+    ability['Lock Target']={Component=victim.RootComponent}
+    local result=ability['Lock Target']
+    local out={set=function(_,value)result=value end}
+    h.hooks[Aim.paths.lock](ability,nil,nil,out)
+    assert(ability['Lock Target'].Component==victim.RootComponent and result.Component==victim.RootComponent,'revival was redirected to the opposing side')
+    victim=nil
+    h.hooks[Aim.paths.lock](ability,nil,nil,out)
+    assert(ability['Lock Target'].Component==enemy.RootComponent,'ordinary incorrect friendly locks still need correction')
+    FName=old
 end)
 
 test('arena and companion red and blue flashes are independently enabled for the native visual check',function()

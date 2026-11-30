@@ -50,6 +50,16 @@ local t=assert(n.transfer(r,world,'manual',{combat=false}));assert(n.restore(r,n
 old.target=enemy;assert(not n.restore(r,new,t,'quiet',world))
 t=assert(n.transfer(r,world,'combat',{combat=true}));assert(n.restore(r,new,t,'combat',world));assert(new.BP_PBZHatredManagerComponent.HatredList[1]==enemy)
 new.face={X=0,Y=0,Z=0,W=1};assert(not n.restore(r,new,t,'combat',world));new.face=old.face
+assert(n.commitReady(r,new,t,world))
+for _,field in ipairs({'Health','Shachi'})do
+    local transferred=new.stats[field];new.stats[field]=0
+    assert(not n.commitReady(r,new,t,world),'a hit on the replacement before commit must keep the original')
+    new.stats[field]=transferred
+end
+local hatred=new.BP_PBZHatredManagerComponent.HatredList
+new.BP_PBZHatredManagerComponent.HatredList={}
+assert(not n.commitReady(r,new,t,world),'a replacement that lost the transferred enemy cannot commit')
+new.BP_PBZHatredManagerComponent.HatredList=hatred
 assert(n.commitReady(r,new,t,world));old.stats.Health=29;assert(not n.commitReady(r,new,t,world));assert(not n.restore(r,new,t,'combat',world))
 shut=true;assert(not n.transfer(r,world,'manual',{combat=true}));shut=false
 known=false;assert(not n.transfer(r,world,'manual',{combat=true}));known=true

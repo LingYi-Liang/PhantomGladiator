@@ -1,6 +1,7 @@
 -- Native group abilities read placed spawners before the behavior tree dispatches its members.
 local U=require('ue_observe')
 local Entourage=require('boss_entourage')
+local OrderTrees=require('huashan_order_trees')
 local Party={}
 local ROOT='/PBZCombatAsset/ActorData/Mobs/035_HuaShan/'
 local BLUE='BP_Monster_HuaShan_Blue'
@@ -81,7 +82,7 @@ local function propertyIs(p,kind)
     local full=p:GetFullName()
     return type(full)=='string' and full:match('^(%S+) ')==kind
 end
-local function import(o,field,kind,value)
+local function import(o,field,kind,value,inner)
     local cls=get(o,'GetClass')
     for _=1,16 do
         if not U.valid(cls) or not U.valid(o) then return false end
@@ -90,7 +91,7 @@ local function import(o,field,kind,value)
             if text(p:GetFName())~=field then return end
             found=true
             if not propertyIs(p,kind) then return true end
-            if kind=='ArrayProperty' and not propertyIs(p:GetInner(),'SoftObjectProperty')then return true end
+            if kind=='ArrayProperty' and not propertyIs(p:GetInner(),inner or 'SoftObjectProperty')then return true end
             local data=p:ContainerPtrToValuePtr(o,0)
             if data~=nil then p:ImportText(value,data,0,o);wrote=true end
             return true
@@ -117,6 +118,7 @@ function Party.new(o)
     local groups,owners,fieldActors,sides,assets={},{},{},{},{}
     local casts={}
     local latestRows,revision,rosterRead,alive={},0,-1,true
+    local copperSingles,copperAttempts,nextCopper={},0,0
     local clock=o.now or os.clock
     local retryClock=o.retryClock or clock
     local function cooling(stamp,seconds)
@@ -164,11 +166,11 @@ function Party.new(o)
         if rosterRead==revision then return end
         fieldActors,sides={},{}
         for _,row in ipairs(latestRows)do
-            if (row.team=='red' or row.team=='blue' or row.team=='companion') and not row.aid and not row.stand and not row.reserve then
+            if (row.team=='red' or row.team=='blue' or row.team=='companion' or row.team=='neutral') and not row.aid and not row.stand and not row.reserve then
                 local k=U.key(row.actor)
                 if k then
                     sides[k]=row.team
-                    if row.team~='companion' then fieldActors[#fieldActors+1]=row.actor end
+                    if row.team=='blue' or row.team=='red' then fieldActors[#fieldActors+1]=row.actor end
                 end
             end
         end
@@ -212,7 +214,7 @@ function Party.new(o)
         end
         -- One game-thread pass can project the same roster for multiple private domains.
         local targets
-        if r.team=='companion' then
+        if r.team=='companion' or r.team=='neutral' then
             targets={}
             for _,row in ipairs(r.rows)do
                 if owned(row.actor,row.name,r) then targets[#targets+1]=row.actor end
@@ -285,7 +287,11 @@ function Party.new(o)
         local name=pathOf(a)
         if not name then return false end
         if name~=row.name then return true end
-        if not U.inWorld(a,r.world) or not detach(a,'Spawner',row.helper) or not detach(a,'MobGroup',r.group) then return false end
+        if not U.inWorld(a,r.world) then return false end
+        if row.interfaceBound and same(U.field(a,'SpawnerInterface'),row.helper) then
+            if not import(a,'SpawnerInterface','InterfaceProperty','None') or U.valid(get(a,'GetAISpawnerInterface')) then return false end
+        end
+        if not detach(a,'Spawner',row.helper) or not detach(a,'MobGroup',r.group) then return false end
         if row.marked then
             local asc=U.field(a,'AbilitySystemComponent')
             local n=get(asc,'GetGameplayTagCount',tag(TROOP))
@@ -333,6 +339,7 @@ function Party.new(o)
         if current==r.worldKey then
             if not force and cooling(r.cleanupAt,1) then return false end
             r.cleanupAt=retryClock() or os.clock()
+            if r.ritual and not r.ritual:stop() then return false end
             for _,row in ipairs(r.rows)do
                 if not unbind(row,r) then done=false end
             end
@@ -353,13 +360,21 @@ function Party.new(o)
     end
     function self:roster(rows)
         revision=revision+1;latestRows=rows
-        if not next(groups) then return end
-        local present,currentOwners={},{}
+        copperSingles,copperAttempts,nextCopper={},0,0
+        local present,currentOwners,manualCount={},{},{}
         for _,row in ipairs(rows)do
             if row.formationGroup then
                 present[row.formationGroup]=true
                 local r=groups[row.formationGroup];local k=r and U.key(row.actor)
                 if k and owners[k]==r then currentOwners[k]=r end
+            elseif row.class_path==Entourage.copperPath and row.formation==false and not row.summoner
+                and not row.aid and not row.stand and not row.reserve then
+                copperSingles[#copperSingles+1]=row
+                local k=U.key(row.actor);local r=k and owners[k]
+                if r and r.manual and row.team==r.team and here(r) and same(U.field(row.actor,'MobGroup'),r.group) then
+                    currentOwners[k]=r;manualCount[r]=(manualCount[r] or 0)+1
+                    if manualCount[r]==#r.rows then present[r.token]=true end
+                end
             end
         end
         owners=currentOwners
@@ -372,6 +387,23 @@ function Party.new(o)
         local first=not r.abortRequested
         r.abortRequested=true
         return release(r,nil,first)
+    end
+    -- Only called on an empty placeholder freshly created for this encounter.
+    local function setSpawnTag(sp,name)
+        local info=U.field(sp,'SpawnInfo')
+        local tags=U.struct(info,'DefaultGameplayTags')
+        if U.arraySize(U.struct(tags,'GameplayTags'))~=0 then return false end
+        local wanted=tag(name)
+        local lib=asset('/Script/GameplayTags.Default__BlueprintGameplayTagLibrary')
+        local native=get(lib,'MakeGameplayTagContainerFromTag',wanted)
+        local function readback()
+            local back=U.struct(U.field(sp,'SpawnInfo'),'DefaultGameplayTags')
+            local entries=U.array(U.struct(back,'GameplayTags'))
+            return entries and #entries==1 and text(U.struct(entries[1],'TagName'))==name
+                and get(lib,'HasTag',back,wanted,true)~=false
+        end
+        if U.arraySize(U.struct(native,'GameplayTags'))==1 and pcall(function()info.DefaultGameplayTags=native end) and readback() then return true end
+        return pcall(function()info.DefaultGameplayTags={GameplayTags={wanted}} end) and readback()
     end
     local function troopTag(row)
         local asc=U.field(row.actor,'AbilitySystemComponent')
@@ -408,6 +440,7 @@ function Party.new(o)
             local ref=reference(cls)
             if not ref or not import(sp,'Class','SoftClassProperty',ref)
                 or not same(resolveSoft(sp,'Class','Conv_SoftClassReferenceToClass'),cls) then return false,'出生器角色类型未读回' end
+            if r.blue and not setSpawnTag(sp,TROOP) then return false,'白衣剑阵出生标签未读回' end
             refs[i]=reference(sp)
             if not refs[i] then return false,'出生器路径未读回' end
         end
@@ -424,6 +457,16 @@ function Party.new(o)
             if not setObject(row.actor,'Spawner',row.helper) or not setObject(row.actor,'MobGroup',r.group)
                 or not same(get(row.actor,'GetAISpawner'),row.helper)
                 or not same(get(row.actor,'GetMobGroup'),r.group) then return false,'角色与原生出生器未双向绑定' end
+            if r.xue or r.doctor or r.blue or r.red or r.copper then
+                local current=get(row.actor,'GetAISpawnerInterface')
+                if U.valid(current) and not same(current,row.helper) then return false,'已有其他出生器接口' end
+                if not same(current,row.helper) then
+                    local ref=reference(row.helper)
+                    row.interfaceBound=true
+                    if not ref or not import(row.actor,'SpawnerInterface','InterfaceProperty',ref)
+                        or not same(get(row.actor,'GetAISpawnerInterface'),row.helper) then return false,'原生出生器接口未读回' end
+                end
+            end
             if r.blue then troopTag(row) end
         end
         return true
@@ -432,12 +475,14 @@ function Party.new(o)
         local first=batch[1]
         local config=first and Entourage.nativeGroup(first.path)
         if not alive or not token or groups[token] or not config or #batch~=#config.members
-            or (team~='blue' and team~='red' and team~='companion') or not same(world,o.world()) then
+            or (team~='blue' and team~='red' and team~='companion' and team~='neutral') or not same(world,o.world()) then
             return false,'原生编队、世界或人数未确认'
         end
         local id=Entourage.id(first.path)
         local r={world=world,worldKey=U.key(world),token=token,team=team,blue=id==BLUE,red=id==RED,
-            tree=config.tree,site={},rows={},building=true}
+            tree=config.tree,doctor=id==Entourage.doctor,xue=id==Entourage.xiao,copper=id==Entourage.copper,
+            manual=id==Entourage.copper and token.manualCopper==true,site={},rows={},building=true}
+        if r.xue then token.sharedHealthAnchor=true end
         refreshRoster()
         local seen={}
         for i,item in ipairs(batch)do
@@ -446,11 +491,12 @@ function Party.new(o)
             local sp,spRead=U.field(a,'Spawner');local gr,groupRead=U.field(a,'MobGroup')
             if not k or not name or seen[k] or owners[k] or not U.inWorld(a,world) or sides[k]~=team
                 or item.path~=expected or pathOf(get(a,'GetClass'))~=item.path
-                or (i>1 and not same(item.parent,first.actor)) or not spRead or not groupRead or U.valid(sp) or U.valid(gr) then
+                or (i>1 and not r.manual and not same(item.parent,first.actor)) or (r.manual and item.parent~=nil)
+                or not spRead or not groupRead or U.valid(sp) or U.valid(gr) then
                 return false,'原生编队队员归属未确认'
             end
             seen[k]=true
-            r.rows[i]={actor=a,key=k,name=name,transform=item.transform}
+            r.rows[i]={actor=a,key=k,name=name,path=item.path,transform=item.transform}
         end
         groups[token]=r
         for _,row in ipairs(r.rows)do owners[row.key]=r end
@@ -503,6 +549,26 @@ function Party.new(o)
         local r=groups[token]
         if not r or not r.ready or r.retiring or not here(r) then return false,'分组已离场' end
         center(r,true)
+        if r.doctor then
+            if r.ritual or not nativeRoster(r) then return false,'祭阵已初始化或当前编组未确认' end
+            for _,row in ipairs(r.rows) do
+                if not owned(row.actor,row.name,r) or not owned(row.helper,row.helperName,r) or not same(get(row.helper,'GetPawn'),row.actor)
+                    or not same(U.field(row.helper,'MobGroup'),r.group) then return false,'祭阵出生器归属发生变化' end
+            end
+            r.ritual=require('doctor_ritual').new(r,Entourage.nativeGroup(r.rows[1].path),{
+                aiOf=o.aiOf,hp=o.hp,get=get,call=call,set=set,owned=owned,pathOf=pathOf,text=text,setSpawnTag=setSpawnTag,tag=tag,asset=asset,
+                construct=o.construct or StaticConstructObject,fname=fname,log=o.log,ground=o.ground,
+                writeScripts=function(ai,scripts)
+                    local refs={}
+                    for i,s in ipairs(scripts) do
+                        refs[i]=reference(s)
+                        if not refs[i] then return false end
+                    end
+                    return import(ai,'SpawnedAIScripts','ArrayProperty','('..table.concat(refs,',')..')','ObjectProperty')
+                end})
+            local ok,why=r.ritual:start()
+            if not ok then return false,why end
+        end
         local verified,n,wanted=livingRoster(r)
         local count=#r.rows
         if not verified or wanted~=count then
@@ -513,17 +579,103 @@ function Party.new(o)
         say('原生存活名单读回='..count..'/'..count..' 主将='..r.rows[1].name)
         return true
     end
+    function self:xuePool(actor)
+        local r=groupOf(actor)
+        if not r or not r.xue or not r.ready or not same(actor,r.rows[1].actor) then return end
+        local lib=asset('/Script/PBZCombatAsset.Default__PBZSharedHealthPool')
+        local pool=get(lib,'FindPoolForGroup',r.group)
+        if not U.inWorld(pool,r.world) or get(pool,'IsPoolInitialized')~=true or get(pool,'IsShuttingDown')~=false then return end
+        return pool
+    end
+    local function xueAnchor(r,now)
+        if r.minionsSeen or now<(r.nextAnchorRead or 0) then return end
+        r.anchorReads=(r.anchorReads or 0)+1
+        r.nextAnchorRead=now+(r.anchorReads<=8 and 1 or 4)
+        local a=r.rows[1].actor
+        if not owned(a,r.rows[1].name,r) or (o.hp(a) or 0)<=0 then return end
+        local pool=self:xuePool(a)
+        local count=get(pool,'GetLiveMinionCount')
+        if type(count)=='number' and count>0 then
+            r.minionsSeen=true;say('小雪原生血池读回存活小怪='..count..' 本体='..r.rows[1].name);return
+        end
+        local state='等待本组血池'
+        if count==0 then
+            state='等待原版血池脚本'
+            local asc=U.field(a,'AbilitySystemComponent')
+            local specs=U.array(U.struct(U.field(asc,'ActivatableAbilities'),'Items'))
+            for _,s in ipairs(U.array(U.field(o.aiOf(a),'SpawnedAIScripts')) or {})do
+                if U.className(s)=='AIScript_PBZSharedHealthPool' and U.field(s,'bIsPoolAnchor')==true
+                    and same(U.field(s,'Pawn'),a) and same(get(s,'GetPool'),pool) then
+                    local cls=U.field(s,'SummonAbility');state='等待原版授予召唤技能'
+                    for _,spec in ipairs(specs or {})do
+                        if same(get(U.struct(spec,'Ability'),'GetClass'),cls) then
+                            local active=U.struct(spec,'ActiveCount')
+                            state='等待召唤名单'
+                            if active==0 and (r.activateTries or 0)<2 and now>=(r.activateAfter or 0) then
+                                r.activateTries=(r.activateTries or 0)+1
+                                local accepted=get(asc,'TryActivateAbilityByClass',cls,false)
+                                r.activateAfter=accepted==false and now+2 or math.huge
+                                say('小雪激活已授予的原生召唤被动，受理='..tostring(accepted))
+                            elseif type(active)=='number' and active>0 and o.entouragePassive then
+                                for _,field in ipairs({'NonReplicatedInstances','ReplicatedInstances'})do
+                                    for _,inst in ipairs(U.array(U.struct(spec,field)) or {})do
+                                        if same(get(inst,'GetAvatarActorFromActorInfo'),a) and U.field(inst,'bIsActive')==true then
+                                            o.entouragePassive(inst);break
+                                        end
+                                    end
+                                end
+                            end
+                            break
+                        end
+                    end
+                    break
+                end
+            end
+        end
+        if state~=r.anchorState then r.anchorState=state;say('小雪带队：'..state..' 本体='..r.rows[1].name) end
+    end
     local function opposes(r,foe)
         local id=U.key(foe)
         if not id then return false end
-        if r.team=='companion' then return id==r.enemyKey and owned(foe,r.enemyName,r) end
+        if r.team=='companion' or r.team=='neutral' then return id==r.enemyKey and owned(foe,r.enemyName,r) end
         return sides[id]==(r.team=='blue' and 'red' or 'blue')
+    end
+    local function running(a)
+        local controller=get(a,'GetController')
+        return U.valid(controller) and get(asset(AI),'GetRunningBehaviorTree',controller) or nil
+    end
+    local treeRoot=ROOT..'BehaviorTree/'
+    function self:ritualHidden(actor)
+        if not next(owners) then return false end
+        local r=owners[U.key(actor)]
+        if not r or not r.ritual or r.retiring or (o.inGameThread and not o.inGameThread()) then return false end
+        return r.ritual:hiddenLeader(actor) or false
+    end
+    function self:ownsOrder(actor,fresh)
+        if not next(owners) then return false end
+        local key=U.key(actor);local found=owners[key]
+        if not found then return false end
+        if o.inGameThread and o.inGameThread()~=true then return true end
+        local r=groupOf(actor)
+        if not r or not r.ready then return false end
+        if r.ritual then return r.ritual:holds(actor) end
+        if not r.copper and (not (r.blue or r.red) or not (r.encounter or r.entering)) then return false end
+        r.orderReads=r.orderReads or {}
+        local read=r.orderReads[key];local now=retryClock()
+        if not fresh and read and now>=read.at and now-read.at<0.035 then return read.active end
+        local path=pathOf(running(actor))
+        local relative=path and path:sub(1,#treeRoot)==treeRoot and path:sub(#treeRoot+1):match('^([^%.]+)%.')
+        local role=relative and OrderTrees[relative]
+        local active=role==3 or role==(r.blue and 1 or 2)
+        if r.copper then active=path~=nil and path:find(r.tree,1,true)~=nil end
+        r.orderReads[key]={at=now,active=active}
+        return active
     end
     function self:beforeAttack(actor,foe)
         if not next(groups) then return true end
         local r=groupOf(actor)
         if not r then return true end
-        if not r.ready or r.retiring or not here(r) or not domainMembers(r) then return false end
+        if not r.ready or r.retiring or not here(r) or self:ownsOrder(actor,true) or not domainMembers(r) then return false end
         center(r)
         if same(actor,r.rows[1].actor) and opposes(r,foe) then r.entering=true end
         return true
@@ -533,7 +685,7 @@ function Party.new(o)
         if not next(groups) then return end
         local r=groupOf(actor)
         if r and r.ready and same(r.rows[1].actor,actor) and opposes(r,foe) and not r.encounter then
-            if r.team=='companion' then
+            if r.team=='companion' or r.team=='neutral' then
                 r.origin=point(o.location(actor)) or r.origin
                 r.center=nil
                 if not center(r,true) then return end
@@ -549,16 +701,35 @@ function Party.new(o)
     function self:localPlayerLookup(ability)
         if not next(groups) then return end
         local actor=get(ability,'GetAvatarActorFromActorInfo');local r=groupOf(actor)
-        if not r or not r.ready or not (r.blue or r.red) or not U.inWorld(ability,r.world) then return end
+        if not r or not r.ready or r.team=='neutral' or not (r.blue or r.red) or not U.inWorld(ability,r.world) then return end
         if emptyActor==nil then
             local ok,v=pcall(o.invalid or CreateInvalidObject)
             if ok and v~=nil and not U.valid(v) then emptyActor=v end
         end
         return emptyActor
     end
-    local function running(a)
-        local controller=get(a,'GetController')
-        return U.valid(controller) and get(asset(AI),'GetRunningBehaviorTree',controller) or nil
+    local function rising(n)
+        return n=='GA_HuaShan_Troop_Resurrection_01_C' or n=='GA_HuaShan_Troop_Resurrection_02_C'
+    end
+    function self:keepsSupportTarget(ability,target)
+        if not next(owners) then return false end
+        local name=U.className(ability)
+        local heal=name=='GA_HuaShan_Troop_Healing_C'
+        local revive=name=='GA_HuaShan_Troop_Resurrection_C'
+        local doctor=name=='GA_MadDoctor_RitualistHeal_C' or name=='GA_MadDoctor_RitualistResurrect_C' or name=='GA_MadDoctor_Skill_GroupResurrect_C'
+        if not (heal or revive or doctor or rising(name)) then return false end
+        local actor=get(ability,'GetAvatarActorFromActorInfo');local r=groupOf(actor)
+        if not r or not r.ready or not U.inWorld(ability,r.world) or owners[U.key(target)]~=r then return false end
+        local lead=r.rows[1].actor
+        for _,row in ipairs(r.rows) do
+            if same(row.actor,target) and owned(target,row.name,r) and same(get(row.helper,'GetPawn'),target) then
+                return (heal and (r.blue or r.red) and not same(actor,lead) and same(target,lead))
+                    or (revive and r.blue and same(actor,lead) and not same(target,lead))
+                    or (rising(name) and r.blue and not same(actor,lead) and same(actor,target))
+                    or (doctor and r.doctor and same(actor,lead)) or false
+            end
+        end
+        return false
     end
     function self:started(ability,name)
         if not next(groups) then return end
@@ -568,6 +739,12 @@ function Party.new(o)
         if name=='GA_HuaShan_Story_Intro_C' then
             if not r.red or not same(r.rows[1].actor,actor) then return end
             r.opened=true;r.introSeen=true
+        elseif rising(name) then
+            if not r.blue or same(actor,r.rows[1].actor) then return end
+            if (r.healReports or 0)<8 then
+                r.healReports=(r.healReports or 0)+1;r.healReadbacks=r.healReadbacks or {}
+                r.healReadbacks[key]={actor=actor,name=pathOf(actor),hp=o.hp(actor),at=clock()}
+            end
         elseif name~='GA_HuaShan_Troop_Healing_C' and name~='GA_HuaShan_Troop_Resurrection_C' then
             return
         end
@@ -590,17 +767,23 @@ function Party.new(o)
     end
     function self:observe(task,actor)
         local r=groupOf(actor)
-        if not r or not same(r.rows[1].actor,actor) then return end
+        if not r then return end
         local tree=pathOf(U.field(task,'TreeAsset'))
-        if not tree or not tree:find(r.tree,1,true) then return end
+        if not r.tree or not tree or not tree:find(r.tree,1,true) then return end
+        r.orderReads=nil -- dispatch can change a member's subtree within the same frame
+        if not r.copper and not same(r.rows[1].actor,actor) then return end
         local peers=U.array(U.field(task,'ActorsToAssign'));local own=0
-        for _,a in ipairs(peers or {}) do if owners[U.key(a)]==r then own=own+1 end end
+        local seen={}
+        for _,a in ipairs(peers or {}) do
+            local key=U.key(a)
+            if key and owners[key]==r and not same(a,actor) and not seen[key] then seen[key]=true;own=own+1 end
+        end
         local companionCombat=r.team=='companion' and o.companionFighting and o.companionFighting(actor)==true
-        if r.blue and tree==INIT and (r.entering or r.encounter or companionCombat) and own>0 and own==#peers then r.opened=true end
+        if r.blue and tree==INIT and (r.entering or r.encounter or companionCombat) and own==#r.rows-1 and own==#peers then r.opened=true end
         if not r.seen then r.seen={} end
         if r.seen[tree]==own or (r.reports or 0)>=24 then return end
         r.seen[tree]=own;r.reports=(r.reports or 0)+1
-        say('原生派阵 '..r.rows[1].name..' 树='..tree:match('[^%.]+$')..' 本组候选读回='..own..'/'..tostring(peers and #peers))
+        say('原生派阵 '..tostring(pathOf(actor))..' 树='..tree:match('[^%.]+$')..' 本组候选读回='..own..'/'..tostring(peers and #peers))
         if peers and own>0 and #peers==own then
             local wanted,branches={},{}
             local map=U.field(task,'AssignToTransformAndBehaviorTree')
@@ -682,6 +865,23 @@ function Party.new(o)
             end
         end
     end
+    local function openerPeers(r)
+        local fromGame=U.array(get(r.rows[1].helper,'GetOtherAliveMembersInGroup'))
+        if not fromGame then return false end
+        local expected,actual={},{}
+        for i=2,#r.rows do
+            local row=r.rows[i]
+            local hp=owned(row.actor,row.name,r) and o.hp(row.actor)
+            if type(hp)~='number' then return false end
+            if hp>0 then expected[#expected+1]=row.actor end
+        end
+        for _,entry in ipairs(fromGame)do
+            local pawn=owners[U.key(entry)]==r and entry or get(entry,'GetPawn')
+            if not U.valid(pawn) then return false end
+            actual[#actual+1]=pawn
+        end
+        return #expected>0 and sameList(actual,expected)
+    end
     opening=function(r,now,assignedFoe)
         if not (r.blue or r.red) or r.opened or not r.encounter then return end
         if now<r.encounter or now-r.encounter>12 then
@@ -693,18 +893,28 @@ function Party.new(o)
         if not owned(a,r.rows[1].name,r) or (o.hp(a) or 0)<=0 then return end
         local foe=assignedFoe
         if not foe then
-            if r.team=='companion' then foe=r.enemy else foe=o.opponent(a) end
+            if r.team=='companion' or r.team=='neutral' then foe=r.enemy else foe=o.opponent(a) end
         end
         if not opposes(r,foe) or (o.hp(foe) or 0)<=0 then return end
-        if r.blue and pathOf(running(a))==INIT then r.opened=true;return end
+        -- Let a native opener finish. A lone running branch does not acknowledge all six recipients.
+        if r.blue and pathOf(running(a))==INIT then return end
         if r.blue and now-r.encounter<0.5 then return end
         if r.blue then
+            local living,receiving=0,0
             for i=2,#r.rows do
-                local tree=pathOf(running(r.rows[i].actor))
-                if tree and tree:find(ROOT..'BehaviorTree/Troop/Init/BT_HuaShan_Troop_Init_',1,true)==1 then r.opened=true;return end
+                local member=r.rows[i].actor
+                if (o.hp(member) or 0)>0 then
+                    living=living+1
+                    local tree=pathOf(running(member))
+                    if tree and tree:find(ROOT..'BehaviorTree/Troop/Init/BT_HuaShan_Troop_Init_',1,true)==1 then receiving=receiving+1 end
+                end
+            end
+            if receiving>0 then
+                if receiving==living then r.opened=true end
+                return
             end
         end
-        if o.busy(a) then return end
+        if o.busy(a) or not openerPeers(r) then return end
         if r.blue then
             local tree=asset(INIT,true);local lib=asset(GAS)
             if not U.valid(tree) or not U.valid(lib) then return end
@@ -743,14 +953,21 @@ function Party.new(o)
             say('阿瑾爆脸转化 '..r.rows[1].name..' 原生技能受理='..tostring(accepted))
         end
     end
-    local function companionEncounter(r,now)
-        local leader=r.rows[1].actor
-        local fighting=owned(leader,r.rows[1].name,r) and o.companionFighting and o.companionFighting(leader)
+    local function fieldEncounter(r,now)
+        local lead=r.rows[1]
+        if r.copper and (o.hp(lead.actor) or 0)<=0 then
+            for _,row in ipairs(r.rows)do if owned(row.actor,row.name,r) and (o.hp(row.actor) or 0)>0 then lead=row;break end end
+        end
+        local leader=lead.actor
+        local fighting=owned(leader,lead.name,r) and o.companionFighting and o.companionFighting(leader)
         local enemy,key,name
-        if fighting==true and owned(leader,r.rows[1].name,r) and (o.hp(leader) or 0)>0 and o.companionOpponent then
-            local candidate=o.companionOpponent(leader)
+        local opponent=o.companionOpponent
+        if r.team=='neutral' then opponent=o.neutralOpponent end
+        if fighting~=false and owned(leader,lead.name,r) and (o.hp(leader) or 0)>0 and opponent then
+            local candidate=r.enemy
+            if fighting==true then candidate=opponent(leader) end
             local id=U.key(candidate)
-            if id and owners[id]~=r and sides[id]~='companion' and U.inWorld(candidate,r.world) and (o.hp(candidate) or 0)>0 then
+            if id and owners[id]~=r and (r.team~='companion' or sides[id]~='companion') and U.inWorld(candidate,r.world) and (o.hp(candidate) or 0)>0 then
                 enemy,key,name=candidate,id,pathOf(candidate)
             end
         end
@@ -758,7 +975,7 @@ function Party.new(o)
         if not domainMembers(r) then return end
         if enemy then
             r.idleSince=nil
-            if not r.encounter then self:assigned(leader,enemy) end
+            if fighting==true and not r.encounter then self:assigned(leader,enemy) end
         elseif fighting==false then
             r.idleSince=r.idleSince or now
             if now-r.idleSince>=1.5 then
@@ -767,10 +984,37 @@ function Party.new(o)
             end
         else r.idleSince=nil end
     end
+    local function formCopperTrios(world,now)
+        if #copperSingles<3 or copperAttempts>=3 or now<nextCopper then return end
+        copperAttempts=copperAttempts+1;nextCopper=now+1
+        local waiting={}
+        for _,row in ipairs(copperSingles) do
+            local a=row.actor;local key=U.key(a)
+            if key and not owners[key] and U.inWorld(a,world) and (o.hp(a) or 0)>0
+                and same(U.field(o.aiOf(a),'Pawn'),a) and not U.valid(U.field(a,'MobGroup')) then
+                local pos=point(o.location(a));local side=row.team
+                if pos and side then
+                    local batch=waiting[side] or {};waiting[side]=batch
+                    local rot=get(a,'K2_GetActorRotation');local yaw=rot and U.struct(rot,'Yaw')
+                    local angle=math.rad(type(yaw)=='number' and yaw or 0)*.5
+                    batch[#batch+1]={actor=a,path=row.class_path,transform={Translation=pos,
+                        Rotation={X=0,Y=0,Z=math.sin(angle),W=math.cos(angle)},Scale3D={X=1,Y=1,Z=1}}}
+                    if #batch==3 then
+                        local token={manualCopper=true}
+                        local ok=self:prepare(token,batch,world,side)
+                        if ok then ok=self:ready(token) and self:activated(token) end
+                        if not ok then self:abort(token) end
+                        waiting[side]=nil
+                    end
+                end
+            end
+        end
+    end
     function self:tick()
-        if not alive or not next(groups) then return end
+        if not alive or (not next(groups) and (#copperSingles<3 or copperAttempts>=3)) then return end
         local current=U.key(o.world());if not current then return end
         local now=clock()
+        if type(now)=='number' then formCopperTrios(o.world(),now) end
         for key in pairs(casts)do self:supporting(key)end
         local pass
         for _,r in pairs(groups)do
@@ -785,8 +1029,21 @@ function Party.new(o)
                             r.livingChecks=nil
                         end
                     end
-                    if r.team=='companion' then companionEncounter(r,now)
+                    if r.team=='companion' or r.team=='neutral' then fieldEncounter(r,now)
                     elseif r.revision~=revision then pass=pass or {};domainMembers(r,pass)end
+                    if r.xue then xueAnchor(r,now) end
+                    if r.healReadbacks then
+                        for key,read in pairs(r.healReadbacks) do
+                            if now-read.at>=2.2 then
+                                if owners[key]==r and owned(read.actor,read.name,r) then
+                                    say('白衣弟子原版复起回血，生命读回 '..read.name..' '..tostring(read.hp)..'→'..tostring(o.hp(read.actor)))
+                                end
+                                r.healReadbacks[key]=nil
+                            end
+                        end
+                        if not next(r.healReadbacks) then r.healReadbacks=nil end
+                    end
+                    if r.ritual then r.ritual:tick(now) end
                     opening(r,now);memberDeaths(r,now);receipts(r,now)
                 end
             end

@@ -183,6 +183,7 @@ const RealRuntime = (() => {
   let csrf = "", owned = 0, launching = 0, failedPolls = 0;
   let teamRev = null, session = "", catalogKey = "", lastSig = {}, iconsAt = 0, homesAt = 0;
   let toGame = new Map(), toShort = new Map(), poolRead = null;
+  let selectionIds = new Map(), catalogSession = null, reportedSelection = null;
   let catalogRequest = 0, catalogController = null;
 
   // ---------- Native host ----------
@@ -212,6 +213,11 @@ const RealRuntime = (() => {
 
   // ---------- Unit ids ----------
   const shortOf = path => toShort.get(path) || String(path || "").split("/").pop().split(".")[0];
+  function readSelection() {
+    const id = reportedSelection && catalogSession === s.arenaRosterSession
+      && selectionIds.get(reportedSelection.path.toLowerCase());
+    s.synced = id ? {unit_id:id, team:reportedSelection.team, count:reportedSelection.count} : null;
+  }
   function gameId(short) {
     const id = toGame.get(short);
     if (!id) throw fail("unknownUnit");
@@ -266,7 +272,7 @@ const RealRuntime = (() => {
   }
 
   async function loadCatalog() {
-    const request = ++catalogRequest, key = catalogKey;
+    const request = ++catalogRequest, key = catalogKey, forSession = s.arenaRosterSession;
     catalogController?.abort();
     const controller = new AbortController();
     catalogController = controller;
@@ -281,13 +287,15 @@ const RealRuntime = (() => {
     } finally {
       if (catalogController === controller) catalogController = null;
     }
-    const game = new Map(), short = new Map(), unitKeys = {}, summonLimits = {};
+    const game = new Map(), short = new Map(), ids = new Map(), unitKeys = {}, summonLimits = {};
     // Primary codex rows first, so a short name always means the entry units.js shows.
     const rows = [...(data.units || [])].sort((a, b) => (b.codex_entry_kind === "primary") - (a.codex_entry_kind === "primary"));
     for (const u of rows) {
       const name = u.internal_name || String(u.id).split("/").pop().split(".")[0];
       if (!game.has(name)) {
         game.set(name, u.id);
+        ids.set(String(u.id).toLowerCase(), name);
+        if (u.class_path) ids.set(u.class_path.toLowerCase(), name);
         if (u.spawnable !== false) summonLimits[name] = Number(u.max_count) || 100;
       }
       short.set(u.id, name);
@@ -298,8 +306,10 @@ const RealRuntime = (() => {
     toShort = short;
     s.unitKeys = unitKeys;
     s.summonLimits = summonLimits;
-    s.synced = s.synced && { ...s.synced };
-    emit({ type: "state", parts: new Set(["sel", "keys", "grid"]) });
+    selectionIds = ids;
+    catalogSession = forSession;
+    readSelection();
+    emit({ type: "state", parts: new Set(["sel", "keys", "grid", "catalog"]) });
   }
 
   // The codex busts the mod has saved on this PC. They appear while the game exports them, so the list is
@@ -435,7 +445,9 @@ const RealRuntime = (() => {
       s.freeCam = yes("arena_free_camera");
       s.spectator = yes("spectator_enabled");
       if (TEAMS.includes(v.current_team)) s.team = v.current_team;
-      s.synced = v.current_unit ? { unit_id: shortOf(v.current_unit), team: v.current_team, count: num("current_count") } : null;
+      s.selectionEmpty = v.current_unit === "";
+      reportedSelection = v.current_unit ? {path:String(v.current_unit), team:v.current_team, count:num("current_count")} : null;
+      readSelection();
       const battle = yes("arena_battle_active") || v.arena_state === "battle_requested";
       s.fight = s.summonQueue.relayStarted ? "fighting" : !battle ? "idle" : s.blue > 0 && s.red > 0 ? "fighting" : "ended";
       const reportedWinner = ["blue", "red", "draw"].includes(v.arena_winner) ? v.arena_winner : "";
@@ -492,6 +504,8 @@ const RealRuntime = (() => {
       for (const team of ["blue", "red", "companion"]) im[team] = yes("immortal_" + team);
       im.locked = num("immortal_locked");
       im.failures = num("immortal_failures");
+      im.unprotected = v.immortal_unprotected == null ? null : num("immortal_unprotected");
+      im.pendingRestore = v.immortal_pending_restore == null ? null : num("immortal_pending_restore");
       s.clock = { state: v.battle_clock || "", seconds: num("battle_seconds") };
       s.clockHud = { supported: yes("clock_hud_supported"), on: yes("clock_hud"), state: v.clock_hud_state || "off" };
       s.executionCamera = { supported: yes("execution_camera_supported"), on: yes("execution_camera"), state: v.execution_camera_state || "off" };
@@ -509,6 +523,8 @@ const RealRuntime = (() => {
         target: v.track_target || "", targetClass: v.track_target_class || "", otherClass: v.track_other_class || "",
         targets: (v.track_targets || "").split(";").filter(Boolean).map(item => { const [key, cls, team] = item.split(":"); return { key, cls, team }; }) };
       s.entourageSupported = yes("entourage_rule_supported");
+      s.doctorRitualSupported = yes("doctor_ritual_supported");
+      s.fireCopperSupported = yes("fire_copper_supported");
       s.unitRulesSupported = yes("unit_rules_supported");
       s.executionMinionsSupported = yes("execution_minions_rule_supported");
       s.remoteReflectSupported = yes("remote_reflect_supported");
@@ -525,6 +541,8 @@ const RealRuntime = (() => {
       s.scan = v.catalog_state === "scanning" ? { done: num("catalog_paths_done"), total: Math.max(1, num("catalog_paths_total")) } : null;
     } else {
       // Closing the game removes everything the mod spawned.
+      reportedSelection = null;
+      Object.assign(s.immortal, {supported:false,blue:false,red:false,companion:false,locked:0,failures:0,unprotected:null,pendingRestore:null});
       Object.assign(s, { blue: 0, red: 0, neutral: 0, companion: 0, down: { blue: 0, red: 0, neutral: 0, companion: 0 }, unreadable: 0, freeCam: false, frozen: false, spectator: false, fight: "idle", winner: "", cleanup: "", synced: null, scan: null });
       Object.assign(s.statMatch, { baseline: null, matched: 0, failures: 0, reset: false });
       s.difficulty.game = "";
@@ -615,8 +633,8 @@ const RealRuntime = (() => {
 
     // Re-render only the parts whose data moved, so a 500 ms poll never resets what the player is doing.
     const sig = {
-      topbar: [s.game, jobs.filter(j => j.status === "failed" || j.status === "uncertain").length],
-      sel: [s.game, s.cleanup, s.team, s.synced, s.spectator, s.statMatch.mode, s.statMatch.customCount, s.statMatch.baseline?.id, s.companionStats.mode, s.companionStats.customCount, s.companionStats.supported, s.keys.spawn?.code, s.keys.spawn?.mods, s.level.supported, s.level.mode, s.level.custom, s.level.cycle],
+      topbar: [s.game, jobs.filter(j => j.action !== "select_unit" && (j.status === "failed" || j.status === "uncertain")).length],
+      sel: [s.game, s.arenaRosterSession, s.cleanup, s.team, s.synced, s.selectionEmpty, s.spectator, s.statMatch.mode, s.statMatch.customCount, s.statMatch.baseline?.id, s.companionStats.mode, s.companionStats.customCount, s.companionStats.supported, s.keys.spawn?.code, s.keys.spawn?.mods, s.level.supported, s.level.mode, s.level.custom, s.level.cycle],
       solo: [s.game, s.neutral, s.down.neutral, s.spectator, s.spectatorPhase, s.freeCam],
       companionManager: [s.companionManagerRevision],
       arenaRoster: [s.game, s.arenaRosterSession, s.arenaRosterRevision],
@@ -625,12 +643,12 @@ const RealRuntime = (() => {
       diff: [s.game, s.difficulty, s.level.supported, s.level.mode, s.level.custom, s.level.cycle],
       fun: [s.game, s.fun, s.weather, s.weatherKeysSupported, WEATHER_KEYS.map(k => s.keys[k])],
       battle: [s.game, s.cleanup, s.blue, s.red, s.neutral, s.down.blue, s.down.neutral, s.unreadable, s.fight, s.winner, owned, s.arenaRosterRevision != null, [s.keys.start, s.keys.stop],
-        s.immortal.supported, s.immortal.blue, s.immortal.red, s.immortal.failures, s.clock.state, !!(s.summonQueue.on && (s.summonQueue.waiting || s.summonQueue.transit || s.summonQueue.running))],
+        s.immortal.supported, s.immortal.blue, s.immortal.red, s.immortal.failures, s.immortal.unprotected, s.immortal.pendingRestore, s.clock.state, !!(s.summonQueue.on && (s.summonQueue.waiting || s.summonQueue.transit || s.summonQueue.running))],
       // Only the clock text moves every second; the battle card is not rebuilt for it.
       clock: [s.clock.state, s.clock.seconds],
       view: [s.game, s.companion, s.blue > 0 && s.red > 0, s.spectator, s.spectatorPhase, s.freeCam, s.frozen, s.camSettings, [s.keys.toggle_camera, s.keys.toggle_spectator, s.keys.toggle_time_stop, s.keys.toggle_track, s.keys.track_pick, s.keys.track_next], s.track, s.clockHud, s.executionCamera, s.executionAppearance, s.selfie, s.cinema, s.battleHud, s.attackFlash, s.cinemaKeysSupported, [...SELFIE_KEYS, ...STUDIO_KEYS, ...DIRECTOR_KEYS].map(k => s.keys[k])],
       keys: [s.game, s.keys, s.eyesKeysSupported, s.selfieKeysSupported, s.studioKeysSupported, s.cinemaKeysSupported, s.weatherKeysSupported, s.dismissKeySupported, s.hunKeysSupported, s.xboxKeysSupported],
-      grid: [s.entourageSupported, s.unitRulesSupported, s.remoteReflectSupported, s.longzhuProtectionSupported, s.xianzhePhantomSupported, s.menghuaStageSupported, s.executionMinionsSupported, s.unitRules],
+      grid: [s.entourageSupported, s.doctorRitualSupported, s.fireCopperSupported, s.unitRulesSupported, s.remoteReflectSupported, s.longzhuProtectionSupported, s.xianzhePhantomSupported, s.menghuaStageSupported, s.executionMinionsSupported, s.unitRules],
       settings: [s.game, s.scan],
       battleMusic: [s.game, s.battleMusic, s.localAudio],
       summonQueue: [s.game, s.summonQueue],
@@ -687,6 +705,7 @@ const RealRuntime = (() => {
   }
   async function executeCommand(action, payload) {
     if (!online()) throw fail("offline");
+    if (action === "select_unit" && catalogSession !== s.arenaRosterSession) throw fail("unknownUnit");
     if (["spawn", "queue_spawn", "hun_body_probe", "start", "toggle_spectator", "remove_arena_unit"].includes(action) && !ready()) throw fail("notInMap");
     if ((action === "toggle_camera" || action === "toggle_time_stop") && !s.freeCam && !ready()) throw fail("notInMap");
     let path = "/api/command", body;
@@ -751,7 +770,8 @@ const RealRuntime = (() => {
     emit({ type: "job", job });
     if (action === "queue_spawn") { pruneJobs(); return job; }
     const receipt = new Promise(resolve => {
-      const timer = setTimeout(() => { waiters.delete(id); pruneJobs(); resolve(null); }, action === "refresh_catalog" ? 20000 : 90000);
+      const receiptTimeout = action === "select_unit" ? 6000 : action === "refresh_catalog" ? 20000 : 90000;
+      const timer = setTimeout(() => { waiters.delete(id); pruneJobs(); resolve(null); }, receiptTimeout);
       waiters.set(id, j => { clearTimeout(timer); waiters.delete(id); pruneJobs(); resolve(j); });
       if (document.hidden) schedulePoll(0);
       jobById.set(id, job);

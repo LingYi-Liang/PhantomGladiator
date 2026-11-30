@@ -601,6 +601,20 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises(backend.ValidationError):
                 self.bridge.enqueue(request)
 
+    def test_story_and_reinforcement_cards_roundtrip(self):
+        app = Path(__file__).with_name("prototype").joinpath("app.js").read_text(encoding="utf-8")
+        card_list = re.search(r"const ENTOURAGE_UNITS = new Set\((\[[^\]]+\])\)", app)
+        self.assertIsNotNone(card_list)
+        cards = set(json.loads(card_list.group(1)))
+        self.assertTrue({"BP_Monster_HuaShan_JianOu", "BP_Monster_EMei_Sword_JianZhen"} <= cards)
+        self.assertEqual(cards, backend.ENTOURAGE_UNITS)
+        for unit in sorted(cards):
+            for value in ("on", "off"):
+                with self.subTest(unit=unit, value=value):
+                    command = self.bridge.enqueue({"action": "set_unit_rule", "unit_id": unit, "rule": "entourage", "value": value})
+                    columns = self.bridge._wire({"id": command["id"], "payload": json.dumps(command["payload"])}).rstrip("\n").split("\t")
+                    self.assertEqual(columns[1:8], ["set_unit_rule", unit, "blue", "1", "ENTOURAGE", value.upper(), ""])
+
     def test_menghua_stage_rule_is_restricted_and_roundtrips(self):
         for value in ("keep", "skip"):
             command = self.bridge.enqueue({"action": "set_unit_rule", "unit_id": "BP_Monster_MengHua", "rule": "menghua_stage", "value": value})

@@ -748,6 +748,20 @@ I18N.combatMessage = (() => {
   };
 })();
 
+I18N.add("zh", {
+  "unitRule.fire.off":"火流星·单体","unitRule.fire.on":"火流星·原版援军",
+  "unitRule.fire.tip":"下次召唤生效。原版援军由火流星自己的招式召来两名双刀鬼差。单体关闭这次召唤的援军。",
+  "unitRule.copper.off":"活铜人·单只","unitRule.copper.on":"活铜人·三拳阵",
+  "unitRule.copper.tip":"下次召唤生效。三拳阵一次召齐三名拳铜人。同侧手动放齐三只也能接原版阵令，合击时机由游戏 AI 决定。"
+});
+I18N.add("en", {
+  "unitRule.fire.off":"Fire Meteor · Solo","unitRule.fire.on":"Fire Meteor · Reinforcements",
+  "unitRule.fire.tip":"Applies to the next summon. His native move can call two twin-blade wardens. Solo disables those reinforcements for this fighter.",
+  "unitRule.copper.off":"Bronze fighter · Single","unitRule.copper.on":"Bronze fighters · Trio",
+  "unitRule.copper.tip":"Applies to the next summon. Spawn three fist fighters at once, or place three singles on the same side. Their native AI chooses when to perform a joint attack."
+});
+I18N.add("zh", {"unitRule.doctor.off":"谢秋冬：单体","unitRule.doctor.on":"谢秋冬：剧情祭阵","unitRule.doctor.tip":"下次召唤生效。剧情祭阵带六名祭品和三名护卫，神医使用原版悬空仪式和吸血回血。祭品耗尽后转入普通战斗。"});
+I18N.add("en", {"unitRule.doctor.off":"Healer: solo","unitRule.doctor.on":"Healer: story ritual","unitRule.doctor.tip":"Applies to the next summon. The ritual brings six offerings and three guards. The healer uses his native floating ritual and draws health from the offerings. When they are gone he returns to ordinary combat."});
 I18N.add("zh", {"unitRule.entourage.off":"配合阵容：单体","unitRule.entourage.on":"配合阵容：带队","unitRule.entourage.tip":"下次召唤生效。七星剑阵与阿瑾带六名原阵弟子，绝望剑意与红衣女剑客（剑阵版）成对登场，玉面带金面与铁面，小雪使用原生召唤被动（最多四只）；玉瓒、碧海残躯和荡秽按原版阶段召唤战斗队员。本体阵亡后，存活队员继续参战。"});
 I18N.add("en", {"unitRule.entourage.off":"Entourage: solo","unitRule.entourage.on":"Entourage: enabled","unitRule.entourage.tip":"Applies on the next summon. The Seven-Stars chief disciple and Jin bring six disciples. The Sword of Despair and the formation version of the Red-Clad Swordswoman appear as a pair. Jade-Face brings Gold Mask and Iron Mask. Xiaoxue uses her native summon ability (up to four minions). Yuzan, Bihai and Danghui use their native phase summons. Surviving fighters stay in combat after their leader falls."});
 

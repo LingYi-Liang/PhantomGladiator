@@ -1140,6 +1140,14 @@ details.advanced[open] > summary { border-bottom: 1px solid var(--border); }
   animation: scaleIn var(--t-slow) var(--ease);
   overflow: hidden;
 }
+.topbar .author-notice { background: #983529; color: white; border: 1px solid #822b22; font-weight: 700; }
+.topbar .author-notice:hover { background: #7c291f; }
+.author-letter { line-height: 1.7; }
+.author-letter h3 { margin: 14px 0 3px; font-size: 14px; color: var(--text); }
+.author-letter p { margin: 0 0 10px; }
+.author-photos { display: grid; grid-template-columns: minmax(0, .75fr) minmax(0, .5683fr); gap: 8px; align-items: start; margin: 18px 0 0; }
+.author-photos img { display: block; width: 100%; height: auto; border-radius: var(--r-md); }
+.author-photos figcaption { grid-column: 1 / -1; color: var(--text-2); font-size: 12px; }
 .dialog-sm { width: min(440px, 100%); }
 .dialog:focus-visible, .drawer:focus-visible, .onb-card:focus-visible { outline: none; }
 .dialog-head { display: flex; align-items: center; gap: 12px; padding: 18px 20px 6px 24px; }

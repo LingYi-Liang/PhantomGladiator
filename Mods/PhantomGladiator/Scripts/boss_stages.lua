@@ -93,7 +93,7 @@ local STAGES={
             {name='BP_ZuoShang_CA_03_SnapPoint',x=-1459,y=-18,z=1402,yaw=0}}},
     -- 火流星 GA_GuiChai_Red_Passive_Summon: his twin blades come out at the two summon points, warp in to the snap
     -- points (GA_GuiChai_Black_TwinBlade_Summon_Intro_01_New) and his AI's base is the summon base.
-    BP_Monster_GuiChai_Red={label='火流星',base=MOBS..'069_GuiChai_Red/Setup/',
+    BP_Monster_GuiChai_Red={label='火流星',private=true,base=MOBS..'069_GuiChai_Red/Setup/',
         props={{name='BP_Monster_GuiChai_Red_SnapPoint_01',x=579,y=-29,z=0,yaw=85.6},
             {name='BP_Monster_GuiChai_Red_SnapPoint_02',x=974,y=10,z=0,yaw=-90.7},
             {name='BP_Monster_GuiChai_Red_SummonBase',x=721,y=-27,z=0,yaw=-6.3},
@@ -186,7 +186,8 @@ function Stages.new(options)
     local log=options.log or function()end
     local now=options.now or os.clock
     local self={records={},placed=0,failures=0,borrowed=0}
-    local shared={}   -- prop name -> {actor=, users=}: the actors the mod placed, shared by every boss using them
+    local shared={}   -- Shared stages use the prop name. Fire Meteor uses the caster and prop name.
+    local fireCleanup={}
     local find=options.staticFind or function(path)return StaticFindObject(path)end
     local register=options.registerHook or function(...)return RegisterHook(...)end
     local unregister=options.unregisterHook or function(...)return UnregisterHook(...)end
@@ -321,12 +322,10 @@ function Stages.new(options)
             end
         end
     end
-    local function releaseHooks()
-        for path,hook in pairs(stageHooks)do
-            local ok,err=pcall(unregister,path,hook.pre,hook.post)
-            say('摘除'..hook.purpose..'挂钩 调用='..tostring(ok)..(ok and '' or ' 错误='..tostring(err))..' 本场显现='..revealed)
-            if ok then stageHooks[path]=nil end
-        end
+    local function releaseHook(path,hook)
+        local ok,err=pcall(unregister,path,hook.pre,hook.post)
+        say('摘除'..hook.purpose..'挂钩 调用='..tostring(ok)..(ok and '' or ' 错误='..tostring(err))..' 本场显现='..revealed)
+        if ok then stageHooks[path]=nil end
     end
     local function qmul(a,b)
         return {X=a.W*b.X+a.X*b.W+a.Y*b.Z-a.Z*b.Y,Y=a.W*b.Y-a.X*b.Z+a.Y*b.W+a.Z*b.X,
@@ -371,8 +370,11 @@ function Stages.new(options)
     -- One marker: reused when the mod already placed it. One of her own map's is used where it stands when that is
     -- near (she is in her own arena), and borrowed when it stands far: in 断魂山 her summons came out in her own arena
     -- some 380 m off and the fight there never ended.
+    local function markerKey(stage,prop,ownerKey)
+        return stage.private and (ownerKey..'/'..prop.name) or prop.key or prop.name
+    end
     local function place(stage,prop,origin,yaw,world,owner)
-        local id=prop.key or prop.name
+        local id=markerKey(stage,prop,U.key(owner))
         local mine=shared[id]
         if mine and not gone(mine.actor) then
             mine.users=mine.users+1
@@ -385,7 +387,8 @@ function Stages.new(options)
         local path=stage.base..(prop.dir or '')..prop.name..'.'..prop.name..'_C'
         local cls=options.findClass and options.findClass(path)
         local lib=options.statics and options.statics()
-        local okAll,list=pcall(options.findAll,prop.name..'_C')
+        local okAll,list=false,nil
+        if not stage.private then okAll,list=pcall(options.findAll,prop.name..'_C') end
         for _,actor in ipairs(okAll and type(list)=='table' and list or {})do
             local okName,own=pcall(function()return actor:GetFName():ToString()end)
             if not gone(actor) and not (okName and tostring(own):find('^Default__')) then
@@ -424,7 +427,7 @@ function Stages.new(options)
             return prop.name..'=生成没返回有效对象','failed'
         end
         local finished=pcall(function()lib:FinishSpawningActor(actor,t,1)end)
-        shared[id]={actor=actor,users=1}
+        shared[id]={actor=actor,users=1,class=cls}
         local quiet=pcall(function()actor:SetActorEnableCollision(false)end)
         local okCollision,collision=pcall(function()return actor:GetActorEnableCollision()end)
         -- Components that would show (左殇's house): hidden, the actor and its own effects stay.
@@ -445,11 +448,12 @@ function Stages.new(options)
         local off=at and math.sqrt((at.X-x)^2+(at.Y-y)^2+(at.Z-z)^2)
         -- One of many of a class (a group) is not looked up by class; the group's own readback counts them.
         local seen=true
-        if not prop.group then
+        if not prop.group and not stage.private then
             local okFound,found=pcall(function()return lib:GetActorOfClass(world,cls)end)
             seen=okFound and U.key(U.unwrap(found))==U.key(actor)
         end
         local owned=owner==nil or U.key(U.field(actor,'Owner'))==U.key(owner)
+        if stage.private then shared[id].ready=finished and owned and okCollision and collision==false and off and off<100 end
         if finished and seen and owned and not shown then self.placed=self.placed+1 else self.failures=self.failures+1 end
         if def and def.reveal and not shown then
             unseen[U.key(actor)]={actor=actor,component=def.reveal,label=def.label}
@@ -523,7 +527,56 @@ function Stages.new(options)
     end
 
     -- Before FinishSpawn. Not a staged boss: nothing happens and nil comes back.
-    function self:prepare(actor,transform,world)
+    local fireLookupPath='/Script/Engine.GameplayStatics:GetActorOfClass'
+    local function fireLookup(_,context,class)
+        if options.inGameThread and not options.inGameThread() then return end
+        local cls=U.unwrap(class)
+        if not U.valid(cls) then return end
+        local ok,name=pcall(function()return cls:GetFName():ToString()end)
+        if not ok or type(name)~='string' or not name:match('^BP_Monster_GuiChai_Red_') then return end
+        local ability=U.unwrap(context)
+        if U.className(ability)~='GA_GuiChai_Red_Passive_Summon_C' then return end
+        local got,actor=pcall(function()return ability:GetAvatarActorFromActorInfo()end)
+        local key=got and U.key(U.unwrap(actor));local record=key and self.records[key]
+        if not record or not record.stage.private or record.released or not U.valid(record.actor)
+            or options.world and U.key(options.world())~=record.worldKey then return end
+        if record.solo then
+            if options.firePassive then options.firePassive(ability) end
+            return
+        end
+        local mine=record.markerClasses and record.markerClasses[U.key(cls)]
+        if mine and U.key(mine.class)==U.key(cls) and not gone(mine.actor) and U.key(U.field(mine.actor,'Owner'))==key then
+            if not record.lookups then record.lookups={} end
+            if not record.lookups[name] then
+                record.lookups[name]=true;say('火流星召援点归属读回 '..key..' '..name..' -> '..tostring(U.key(mine.actor)))
+            end
+            return mine.actor
+        end
+    end
+    function self:firePoints(actor,ability)
+        local key=U.key(actor);local r=key and self.records[key]
+        if not r or r.solo or not r.stage.private or not r.markerClasses or not U.valid(ability) then return end
+        local abilityKey=U.key(ability)
+        if r.abilityKey~=abilityKey then r.abilityKey=abilityKey;r.pointReads=0;r.readAfter=0;r.pointsReady=false end
+        local t=now()
+        if r.pointsReady or r.pointReads>=4 or t<r.readAfter or U.field(ability,'bIsActive')~=true then return end
+        r.readAfter=t+1;r.pointReads=r.pointReads+1
+        local matched=0
+        for _,field in ipairs({'SummonPoint_01','SummonPoint_02','SnapPoint_01','SnapPoint_02'})do
+            local lease=r.leases[key..'/BP_Monster_GuiChai_Red_'..field]
+            if lease and not gone(lease.actor) and U.key(U.field(lease.actor,'Owner'))==key then
+                local current,readable=U.field(ability,field)
+                if readable and U.key(current)~=U.key(lease.actor) then pcall(function()ability[field]=lease.actor end) end
+                if U.key(U.field(ability,field))==U.key(lease.actor) then matched=matched+1 end
+            end
+        end
+        local base=r.leases[key..'/BP_Monster_GuiChai_Red_SummonBase']
+        local bound=base and not gone(base.actor) and U.key(U.field(base.actor,'Owner'))==key
+            and options.fireBase and options.fireBase(actor,base.actor)==true
+        r.pointsReady=matched==4 and bound==true
+        say('火流星召援被动点位读回='..matched..'/4 黑板中心相符='..tostring(bound==true)..' 本体='..key)
+    end
+    function self:prepare(actor,transform,world,reinforcements)
         local name=className(actor):gsub('_C$','')
         local stage=STAGES[name]
         if not stage then
@@ -531,6 +584,13 @@ function Stages.new(options)
             return nil
         end
         local key=U.key(actor)
+        if stage.private then
+            if not key or not stageHook(fireLookupPath,fireLookup,'火流星召援点') then return {ok=false,required=true} end
+            if reinforcements==false then
+                self.records[key]={actor=actor,key=key,name=name,stage=stage,at=now(),solo=true,leases={},worldKey=U.key(world)}
+                return {ok=true}
+            end
+        end
         if key and #stage.props==0 then
             self.records[key]={actor=actor,key=key,name=name,stage=stage,at=now()}
             return {ok=true}
@@ -552,7 +612,7 @@ function Stages.new(options)
         local leases=previous and previous.leases or {}
         local parts,groups={},{}
         for _,prop in ipairs(stage.props)do
-            local id=prop.key or prop.name
+            local id=markerKey(stage,prop,key)
             local mine=leases[id]
             local text,result
             if mine and shared[id]==mine and not gone(mine.actor) then
@@ -587,6 +647,16 @@ function Stages.new(options)
         record.actor,record.key,record.name,record.stage=actor,key,name,stage
         record.identity,record.leases=identity,leases
         self.records[key]=record
+        if stage.private then
+            record.worldKey=U.key(world);record.markerClasses={}
+            for _,prop in ipairs(stage.props)do
+                local lease=leases[markerKey(stage,prop,key)]
+                if not lease or not lease.ready or gone(lease.actor) or U.key(U.field(lease.actor,'Owner'))~=key then
+                    self:release(record,'召援点未齐');return {ok=false,required=true}
+                end
+                record.markerClasses[U.key(lease.class)]=lease
+            end
+        end
         say(string.format('%s：按原场地放场地物件，整体朝向玩家 %.0f°：%s',stage.label,yaw,table.concat(parts,'；')))
         if stage.saveId then saveId(actor,stage) end
         return {ok=true}
@@ -600,7 +670,7 @@ function Stages.new(options)
         local parts={}
         local removedGroup={}
         for _,prop in ipairs(record.stage.props)do
-            local id=prop.key or prop.name
+            local id=markerKey(record.stage,prop,record.key)
             local mine=record.leases and record.leases[id]
             if mine then
                 mine.users=mine.users-1
@@ -629,7 +699,15 @@ function Stages.new(options)
                     else
                         local ok=pcall(options.destroy,mine.actor)
                         result=gone(mine.actor) and '已移除' or '仍在'
-                        if result=='仍在' then self.failures=self.failures+1 end
+                        if result=='仍在' then
+                            self.failures=self.failures+1
+                            if record.stage.private then
+                                local named,name=pcall(function()return mine.actor:GetFName():ToString()end)
+                                local k=U.key(mine.actor)
+                                if named and k then fireCleanup[k]={actor=mine.actor,owner=record.key,class=mine.class,
+                                    name=name,world=record.worldKey,after=now()+1} end
+                            end
+                        end
                         if not prop.group then result='调用='..tostring(ok)..' 读回='..result end
                     end
                     if prop.group then
@@ -646,11 +724,14 @@ function Stages.new(options)
         end
         say(record.stage.label..' '..why..'，场地物件：'..(#parts>0 and table.concat(parts,'；') or '还有别的同名 BOSS 在用，保留'))
         for key,entry in pairs(unseen)do if gone(entry.actor) then unseen[key]=nil end end
-        local still=false
+        local still,fire=false,false
         for _,other in pairs(self.records)do
+            if other.stage.private then fire=true end
             for _,def in pairs(other.stage.groups or {})do if def.revealOn then still=true end end
         end
-        if not still and next(stageHooks) then releaseHooks() end
+        for path,hook in pairs(stageHooks)do
+            if (path==fireLookupPath and not fire) or (path~=fireLookupPath and not still) then releaseHook(path,hook) end
+        end
     end
 
     -- After the boss is destroyed (the arena's own clean-up).
@@ -775,6 +856,19 @@ function Stages.new(options)
 
     function self:tick(roster)
         local t=now()
+        for k,p in pairs(fireCleanup) do
+            if gone(p.actor) or (options.world and U.key(options.world())~=p.world) then fireCleanup[k]=nil
+            elseif t>=p.after then
+                local ok,matches=pcall(function()return U.key(p.actor)==k and p.actor:GetFName():ToString()==p.name
+                    and U.key(p.actor:GetClass())==U.key(p.class) end)
+                local owner=U.key(U.field(p.actor,'Owner'))
+                if not ok or not matches or (owner and owner~=p.owner) then fireCleanup[k]=nil
+                else
+                    p.after=t+3;pcall(options.destroy,p.actor)
+                    if gone(p.actor) then fireCleanup[k]=nil;say('火流星召援点补清读回已移除 '..p.name) end
+                end
+            end
+        end
         if next(self.records) then rebaseCenters(roster,t) end
         -- A move finished() did not get to (its caller failed): done here, so her checkpoints never go under the old ID.
         for key,pending in pairs(pendingSave)do

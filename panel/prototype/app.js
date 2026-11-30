@@ -156,7 +156,6 @@
     onb: { step: 0, detect: "idle", game: null, comps: null },
     demoOpen: false,
     historyOpen: false,
-    syncTimer: null,
   };
   const requestedLanguage = ui.langMode === "auto" ? detectedOriginal.lang : store.get("lang", detectedOriginal.lang);
   ui.lang = PGLanguageSupport.resolve(requestedLanguage);
@@ -401,6 +400,7 @@
       el.dataset.i18nAttr.split(";").forEach(pair => { const [attr, key] = pair.split(":"); el.setAttribute(attr, t(key)); });
     });
   }
+  const visibleFailureCount = () => RT.jobs.filter(j => j.action !== "select_unit" && (j.status === "failed" || j.status === "uncertain")).length;
   function renderTopbar() {
     const c = connState();
     $("#conn-pill").className = "conn-pill " + c.cls;
@@ -412,7 +412,7 @@
     $("#btn-theme").title = t(toDark ? "header.themeDark" : "header.themeLight");
     $("#update-dot").hidden = !(ui.update.info && !ui.update.info.latest && !ui.update.info.rollback && ui.update.phase !== "done");
     $("#btn-update .btn-update-label").textContent = t(fromNexus() ? "about.checkNexus" : "header.update");
-    const failures = RT.jobs.filter(j => j.status === "failed" || j.status === "uncertain").length - ui.seenFailures;
+    const failures = visibleFailureCount() - ui.seenFailures;
     $("#history-badge").hidden = failures <= 0 || ui.historyOpen;
     $("#history-badge").textContent = failures;
   }
@@ -524,7 +524,7 @@
     BP_Monster_FemaleDoll_QinNv: "phantom", BP_Monster_FemaleDoll_QinNv_Ice: "phantom", BP_Monster_YanQianSui: "phantom", BP_Monster_GuWanYue: "phantom",
     BP_Monster_MoTian_LongZhu_01: "phantom", BP_Monster_FemaleVessel_YuZan: "phantom", BP_Monster_XuKong: "phantom", BP_Monster_XianZhe: "phantom", BP_Monster_MengHua: "menghua_stage",
   };
-  const ENTOURAGE_UNITS = new Set(["BP_Monster_HuaShan_Blue", "BP_Monster_HuaShan_RedTroop_BigBro", "BP_Monster_HuaShan_JianOu", "BP_Monster_EMei_Sword_JianZhen", "BP_Monster_JadeMaskMan", "BP_Monster_FemaleVessel_YuZan", "BP_Monster_CanQu_BiHai", "BP_Monster_Danghui", "BP_Monster_XiaoXue"]);
+  const ENTOURAGE_UNITS = new Set(["BP_Monster_GuiChai_Red", "BP_Monster_HuoTongRen_Fist", "BP_Monster_Maddoctor_Elite", "BP_Monster_HuaShan_Blue", "BP_Monster_HuaShan_RedTroop_BigBro", "BP_Monster_HuaShan_JianOu", "BP_Monster_EMei_Sword_JianZhen", "BP_Monster_JadeMaskMan", "BP_Monster_FemaleVessel_YuZan", "BP_Monster_CanQu_BiHai", "BP_Monster_Danghui", "BP_Monster_XiaoXue"]);
   const UNIT_RULE_VALUES = { entourage: ["off","on"], lock: ["execute", "kill"], phantom: ["off", "keep"], remote_reflect: ["keep", "off"], menghua_stage: ["keep", "skip"] };
   const REMOTE_REFLECT_NATIVE = {
     BP_Monster_JingYe: "shieldReflect.native.jingye",
@@ -538,10 +538,12 @@
   }
   const xukongDodgeRule = (id, rule) => id === "BP_Monster_XuKong" && rule === "phantom";
   const xianzhePhantomRule = (id, rule) => id === "BP_Monster_XianZhe" && rule === "phantom";
-  const unitRuleDefault = (id, rule) => xukongDodgeRule(id, rule) || xianzhePhantomRule(id, rule) || (id === "BP_Monster_MoTian_LongZhu_01" && rule === "phantom") ? "keep" : UNIT_RULE_VALUES[rule][0];
+  const unitRuleDefault = (id, rule) => rule === "entourage" && id === "BP_Monster_GuiChai_Red" ? "on" : xukongDodgeRule(id, rule) || xianzhePhantomRule(id, rule) || (id === "BP_Monster_MoTian_LongZhu_01" && rule === "phantom") ? "keep" : UNIT_RULE_VALUES[rule][0];
   const unitRuleValue = (id, rule) => S.unitRules?.[id]?.[rule] || unitRuleDefault(id, rule);
+  const entourageLabels = { BP_Monster_Maddoctor_Elite: "unitRule.doctor.", BP_Monster_GuiChai_Red: "unitRule.fire.", BP_Monster_HuoTongRen_Fist: "unitRule.copper." };
   const unitRuleLabel = (id, rule, value) => rule === "execution_minions" ? (value.startsWith("off_") ? t("minionRule.noExecute") : `${t("minionRule.autoExecute")} ${Number(value.split("_")[1])}%`)
     : xianzhePhantomRule(id, rule) ? t("xianzhePhantom." + (value === "off" ? "off" : "keep"))
+    : rule === "entourage" ? t((entourageLabels[id] || "unitRule.entourage.") + value)
     : rule === "menghua_stage" ? t("menghuaStage." + (value === "skip" ? "skip" : "keep"))
     : rule === "remote_reflect" ? t("shieldReflect." + value) : xukongDodgeRule(id, rule)
     ? (value === "off" ? t("unit.permanent.off") : t("unit.permanent.on"))
@@ -574,9 +576,12 @@
       const busy = ui.busy.has("set_unit_rule");
       html += `<button class="card-rule card-reflect${off ? " is-changed" : ""}" type="button" tabindex="${u.id === ui.selectedId ? 0 : -1}" role="switch" aria-checked="${off}" aria-busy="${busy}" data-action="unit-rule" data-id="${u.id}" data-rule="remote_reflect" title="${esc(remoteReflectTip(u.id))}" aria-label="${esc(t("shieldReflect.label", { name: u.name }))}" ${busy ? "disabled" : ""}><span>${esc(unitRuleLabel(u.id, "remote_reflect", off ? "off" : "keep"))}</span><span class="card-reflect-knob" aria-hidden="true"></span></button>`;
     }
-    if (ENTOURAGE_UNITS.has(u.id) && (!RT.online() || S.entourageSupported)) {
+    const doctor = u.id === "BP_Monster_Maddoctor_Elite";
+    const fireCopper = u.id === "BP_Monster_GuiChai_Red" || u.id === "BP_Monster_HuoTongRen_Fist";
+    if (ENTOURAGE_UNITS.has(u.id) && (!RT.online() || (S.entourageSupported && (!doctor || S.doctorRitualSupported) && (!fireCopper || S.fireCopperSupported)))) {
       const value = unitRuleValue(u.id, "entourage"), on = value === "on";
-      html += `<button type="button" class="card-rule card-reflect${on ? " is-changed" : ""}" role="switch" aria-checked="${on}" tabindex="${u.id===ui.selectedId ? 0 : -1}" data-action="unit-rule" data-id="${esc(u.id)}" data-rule="entourage" ${RT.online() && !ui.busy.has("set_unit_rule") ? "" : "disabled"} title="${esc(t("unitRule.entourage.tip"))}">${esc(t("unitRule.entourage." + value))}</button>`;
+      const label = entourageLabels[u.id] || "unitRule.entourage.";
+      html += `<button type="button" class="card-rule card-reflect${value !== unitRuleDefault(u.id, "entourage") ? " is-changed" : ""}" role="switch" aria-checked="${on}" tabindex="${u.id===ui.selectedId ? 0 : -1}" data-action="unit-rule" data-id="${esc(u.id)}" data-rule="entourage" ${RT.online() && !ui.busy.has("set_unit_rule") ? "" : "disabled"} title="${esc(t(label + "tip"))}">${esc(t(label + value))}</button>`;
     }
     if (u.boss && (!RT.online() || S.executionMinionsSupported)) {
       const value=S.unitRules?.[u.id]?.execution_minions || "on_100";
@@ -801,9 +806,14 @@
     const btnTone = { blue: "btn-blue", red: "btn-red", neutral: "btn-neutral", companion: "btn-companion" }[ui.team];
     let hint;
     if (blocker) hint = `${icon("info")}<span>${esc(blocker)}</span>`;
-    else if (synced() && S.keys.spawn) hint = `<span class="sync-ok">${icon("check-circle")}</span><span>${tHtml("sel.synced", { key: keyCap(S.keys.spawn) })}</span>`;
-    else if (synced()) hint = `<span class="sync-ok">${icon("check-circle")}</span><span>${esc(t("sel.synced.nokey"))}</span><button class="btn-link" type="button" data-action="nav" data-page="hotkeys">${esc(t("sel.synced.setKey"))}</button>`;
-    else hint = `<span class="spinner" style="width:12px;height:12px"></span><span>${esc(t("sel.syncing"))}</span>`;
+    else if (synced() && !syncRequest?.mustWrite && S.keys.spawn) hint = `<span class="sync-ok">${icon("check-circle")}</span><span>${tHtml("sel.synced", { key: keyCap(S.keys.spawn) })}</span>`;
+    else if (synced() && !syncRequest?.mustWrite) hint = `<span class="sync-ok">${icon("check-circle")}</span><span>${esc(t("sel.synced.nokey"))}</span><button class="btn-link" type="button" data-action="nav" data-page="hotkeys">${esc(t("sel.synced.setKey"))}</button>`;
+    else if (syncRequest?.pending) hint = `<span class="spinner" style="width:12px;height:12px"></span><span>${esc(t("sel.syncing"))}</span>`;
+    else {
+      const issue = syncRequest?.issue;
+      const message = issue ? t("sel.syncFailed", {reason: reasonText(issue.code, issue.detail)}) : t("sel.syncUnconfirmed");
+      hint = `<span>${esc(message)}</span><button class="btn-link" type="button" data-action="retry-selection">${esc(t("common.retry"))}</button>`;
+    }
     // Says what equal stats will do to this summon before the player clicks.
     const m = S.statMatch, base = m.baseline && byId.get(m.baseline.id), own = S.companionStats;
     const matchLine = RT.online() && !blocker && ui.team === "companion"
@@ -1840,9 +1850,13 @@
       </div>`;
     // Fallen units stay in the world until cleanup; unreadable ones are neither alive nor fallen.
     const fallen = S.down.blue + S.down.red;
-    const unlocked = S.immortal.failures;
-    const note = fallen || S.unreadable || unlocked
-      ? `<div class="field-note">${fallen ? `<span>${esc(t("field.down", { n: fmtNum(fallen) }))}</span>` : ""}${S.unreadable ? `<span class="field-note-warn" title="${esc(t("field.unreadableHelp"))}">${icon("alert", "icon-sm")}${esc(t("field.unreadable", { n: fmtNum(S.unreadable) }))}</span>` : ""}${unlocked ? `<span class="field-note-warn">${icon("alert", "icon-sm")}${esc(t("immortal.failed", { n: fmtNum(unlocked) }))}</span>` : ""}</div>`
+    const im = S.immortal;
+    const guardWarning = (key, n, warn) => n > 0 ? `<span${warn ? ' class="field-note-warn"' : ""}>${icon(warn ? "alert" : "info", "icon-sm")}${esc(t(key, {n:fmtNum(n)}))}</span>` : "";
+    const guardNote = im.unprotected == null
+      ? guardWarning("immortal.history", im.failures, false)
+      : guardWarning("immortal.unprotected", im.unprotected, true) + guardWarning("immortal.restoring", im.pendingRestore, true);
+    const note = fallen || S.unreadable || guardNote
+      ? `<div class="field-note">${fallen ? `<span>${esc(t("field.down", { n: fmtNum(fallen) }))}</span>` : ""}${S.unreadable ? `<span class="field-note-warn" title="${esc(t("field.unreadableHelp"))}">${icon("alert", "icon-sm")}${esc(t("field.unreadable", { n: fmtNum(S.unreadable) }))}</span>` : ""}${guardNote}</div>`
       : "";
     const time = S.clock.state === "ended" ? ` · ${t("field.time", { time: fmtClock(S.clock.seconds) })}` : "";
     const startBlocked = gameBlocker("field") || (fighting || relayReady ? "" : !(S.blue > 0 && S.red > 0) ? t("field.needBoth") : "");
@@ -2352,12 +2366,84 @@
   }
 
   // ---------- Commands ----------
-  function scheduleSync() {
-    clearTimeout(ui.syncTimer);
-    if (!selected() || !RT.online()) return;
-    ui.syncTimer = setTimeout(() => {
-      RT.command("select_unit", { unit_id: ui.selectedId, team: ui.team, count: ui.count }).then(renderSelection, () => {});
-    }, 200);
+  let syncRequest = null, syncFlight = null;
+  function sameSelection(a, b) {
+    return !!a && !!b && a.unit_id === b.unit_id && a.team === b.team && a.count === b.count;
+  }
+  function confirmSelection(r) {
+    if (r !== syncRequest || r.mustWrite || !sameSelection(r.value, S.synced)) return false;
+    clearTimeout(r.timer);
+    r.pending = false;
+    r.issue = null;
+    r.confirmed = true;
+    return true;
+  }
+  function queueSelection(r, delay) {
+    clearTimeout(r.timer);
+    r.pending = true;
+    r.timer = setTimeout(() => sendSelection(r), delay);
+  }
+  function retrySelection(r, issue) {
+    if (r !== syncRequest || confirmSelection(r)) return;
+    r.issue = issue;
+    if (r.attempts < 2) queueSelection(r, 750);
+    else r.pending = false;
+    renderSelection();
+  }
+  async function sendSelection(r) {
+    if (r !== syncRequest || syncFlight || confirmSelection(r)) return;
+    syncFlight = r;
+    r.attempts++;
+    let job;
+    try { job = await RT.command("select_unit", r.value); }
+    catch (e) { job = {status:"failed", code:e?.code, message:e?.detail || e?.message}; }
+    if (syncFlight !== r) return;
+    syncFlight = null;
+    if (syncRequest !== r) {
+      if (syncRequest?.pending) queueSelection(syncRequest, 0);
+      return;
+    }
+    r.mustWrite = false;
+    if (confirmSelection(r) || !r.pending) { renderSelection(); return; }
+    if (job?.status === "succeeded") {
+      // The receipt and the selected unit/team/count can arrive on different status polls.
+      r.timer = setTimeout(() => retrySelection(r, null), 1800);
+    } else {
+      retrySelection(r, {code:job?.code || (job?.message ? "rejected" : "noAck"), detail:job?.message || ""});
+    }
+  }
+  function scheduleSync(force = false) {
+    const value = RT.ready() && selected() ? {unit_id:ui.selectedId, team:ui.team, count:ui.count} : null;
+    const session = S.arenaRosterSession || "";
+    if (syncFlight && syncFlight.session !== session) syncFlight = null;
+    if (!force && syncRequest?.session === session && sameSelection(syncRequest.value, value)) {
+      const r = syncRequest;
+      if (!confirmSelection(r) && r.confirmed && !r.pending && !S.synced && S.selectionEmpty !== false && !r.repairedLoss) {
+        // The current game session can clear its selection on cleanup. Leave a different
+        // explicit in-game choice alone, but repopulate an empty selection once.
+        r.repairedLoss = true;
+        r.attempts = 0;
+        queueSelection(r, 250);
+        renderSelection();
+      }
+      return;
+    }
+    if (syncRequest) clearTimeout(syncRequest.timer);
+    syncRequest = null;
+    if (!value) return;
+    // Serialize choices. An earlier request can still overwrite the selection the game currently reports.
+    const r = {value,session,attempts:0,mustWrite:!!syncFlight,pending:false,issue:null};
+    syncRequest = r;
+    if (!confirmSelection(r)) queueSelection(r, 200);
+    renderSelection();
+  }
+  function selectionCatalogReady() {
+    const r = syncRequest;
+    if (r?.issue?.code === "unknownUnit" && !r.catalogRetried && S.summonLimits?.[r.value.unit_id] && !syncFlight) {
+      r.catalogRetried = true;
+      queueSelection(r, 0);
+      renderSelection();
+    }
   }
   // Translated text for known codes; otherwise the game's or backend's own answer, which is Chinese.
   function reasonText(code, detail = "") {
@@ -3542,6 +3628,20 @@
       <div class="dialog-body support-large"><img src="${patreon ? "support-patreon.png" : "support-wechat.png"}" alt="${esc(t(patreon ? "support.patreonImage" : "support.imageAlt"))}"></div>`;
   }
 
+  function authorNoticeHTML() {
+    return `<div class="dialog-head"><h2 id="dlg-title">${esc(t("notice.title"))}</h2>
+      <button class="icon-btn icon-btn-sm" type="button" data-action="dialog-close" aria-label="${esc(t("common.close"))}">${icon("x")}</button></div>
+      <div class="dialog-body author-letter" tabindex="0">
+        <h3>${esc(t("notice.summaryLabel"))}</h3><p>${esc(t("notice.summary"))}</p>
+        <h3>${esc(t("notice.reasonLabel"))}</h3><p>${esc(t("notice.reason"))}</p><p>${esc(t("notice.request"))}</p>
+        <figure class="author-photos">
+          <img src="author-note.webp" width="1086" height="1448" alt="">
+          <img src="author-note-2.webp" width="1206" height="2122" alt="">
+          <figcaption>${esc(t("notice.caption"))}</figcaption>
+        </figure>
+      </div>`;
+  }
+
   function aboutHTML() {
     const u = ui.update, version = installedVersion();
     const notes = installedNotesHTML();
@@ -3876,7 +3976,7 @@
       case "eyes_player": case "eyes_npc": case "toggle_cinema": case "cycle_battle_hud":
         return t("keys.action."+job.action);
       case "set_camera_track": return t("action.set_camera_track");
-      case "set_unit_rule": return t("action.set_unit_rule", { name: byId.get(p.unit || p.unit_id)?.name || p.unit || p.unit_id, value: p.rule === "remote_reflect" ? t("shieldReflect." + p.value) : ["menghua_stage","execution_minions"].includes(p.rule) ? unitRuleLabel(p.unit || p.unit_id, p.rule, p.value) : t(`unitRule.${p.rule}.${p.value}`) });
+      case "set_unit_rule": return t("action.set_unit_rule", { name: byId.get(p.unit || p.unit_id)?.name || p.unit || p.unit_id, value: p.rule === "remote_reflect" ? t("shieldReflect." + p.value) : ["menghua_stage","execution_minions","entourage"].includes(p.rule) ? unitRuleLabel(p.unit || p.unit_id, p.rule, p.value) : t(`unitRule.${p.rule}.${p.value}`) });
       case "set_stat_mode": return t("action.set_stat_mode", { mode: t("stats.mode." + p.mode) });
       case "manage_companion": return cmText("随从设置与指令","Companion settings and commands");
       case "summon_mu_companion": return cmText("召唤双阶段沐小葵","Summon dual-form Mu Xiaokui");
@@ -3928,7 +4028,7 @@
     overlays.appendChild(wrap);
     dlg = { kind: "history", wrap, prev: document.activeElement };
     ui.historyOpen = true;
-    ui.seenFailures = RT.jobs.filter(j => j.status === "failed" || j.status === "uncertain").length;
+    ui.seenFailures = visibleFailureCount();
     renderTopbar();
     $("#dialog").focus();
   }
@@ -4209,6 +4309,7 @@
     "set-theme": el => setTheme(el.dataset.value),
     "set-lang": el => setLanguage(el.dataset.value),
     "language-support-settings": () => { closePopover(); go("settings"); $("#language-support")?.scrollIntoView({ block: "center" }); },
+    "open-author-notice": () => openDialog("author-notice", authorNoticeHTML()),
     "open-update": () => { closePopover(); openUpdate(); },
     "open-history": el => { if (el.dataset.toastId) dismissToast(el.dataset.toastId); openHistory(); },
     "clear-queue": () => clearQueue(),
@@ -4242,6 +4343,7 @@
     "count-preset": el => setCount(Number(el.dataset.n)),
     "level-apply": () => applyCustomLevel($("#level-custom")?.value),
     summon: () => summon(),
+    "retry-selection": () => scheduleSync(true),
     start: () => run("start", { ok: () => t(S.summonQueue?.on && S.summonQueue?.mode !== "TIMED" ? "queueSettings.started" : "toast.fight.start") }),
     stop: () => confirmStop(),
     "stop-confirm": () => stopAll(),
@@ -4665,7 +4767,7 @@
         renderTopbar();
         if (ui.page === "arena") renderDock(); else if (ui.page === "hotkeys" || ui.page === "settings") renderPage();
         if (S.game === "ready" && event.type === "game" && ui.prevGame && ui.prevGame !== "ready" && ui.prevGame !== "mismatch") toast({ kind: "success", title: t("toast.connected"), body: t("toast.connected.body") });
-        if (RT.online()) scheduleSync();
+        scheduleSync();
         ui.prevGame = S.game;
         break;
       case "casualty":
@@ -4689,6 +4791,7 @@
         break;
       case "teamKey":
         ui.team = event.team;
+        scheduleSync();
         renderSelection();
         renderSolo();
         renderCompanion();
@@ -4721,6 +4824,8 @@
       case "state": {
         // RealRuntime names the parts whose data changed, so polling never re-renders what the player is using.
         const p = event.parts;
+        if (p.has("sel")) scheduleSync();
+        if (p.has("catalog")) selectionCatalogReady();
         if (p.has("names")) applyNames(S.unitNames);
         if (p.has("topbar")) renderTopbar();
         if (p.has("queue")) {
@@ -4771,6 +4876,7 @@
   if (!RT.demo) $("#demo-fab")?.remove();
   ui.prevGame = S.game;
   renderAll();
+  scheduleSync();
   showLanguageNotice();
   scheduleAutoUpdate();
 })();

@@ -809,17 +809,17 @@ test("不倒下 takes its team from the team column and ON/OFF from key_start; t
     local h=harness();local on={blue=false,red=false,companion=false}
     local immortal={set=function(_,team,value)
         assert(h.inGame);on[team]=value=='ON';return {ok=true,message='fixture immortal',spawned_count=0}
-    end,status=function()return {blue=on.blue,red=on.red,companion=on.companion,locked=3,failures=1,breaches=2,message='m'}end}
+    end,status=function()return {blue=on.blue,red=on.red,companion=on.companion,locked=3,failures=1,breaches=2,
+        unprotected=1,pending_restore=2,message='m'}end}
     h.runtime=h.new({immortal=immortal});h.runtime:start()
     h.inbox={action='set_team_immortal',team='red',key_start='ON'};h:tick()
     assert(h.result.ok and on.red and h.reported.immortal_red and not h.reported.immortal_blue and h.reported.immortal_supported)
     assert(h.reported.immortal_locked==3 and h.reported.immortal_failures==1 and h.reported.immortal_breaches==2)
+    assert(h.reported.immortal_unprotected==1 and h.reported.immortal_pending_restore==2)
     assert(h.reported.battle_clock=='' and h.reported.battle_seconds=='0.0','no clock in the arena fixture')
-    -- panel_bridge.lua writes at most 256 entries; v0.36.0 lost random ones past the old cap of 100.
-    -- A real session reports about 27 more than this fixture (230 lines against 199 before the Hun keys).
+    -- Leave room for live-only fields under the bridge's 384-key limit.
     local entries=0;for _ in pairs(h.reported)do entries=entries+1 end
-    -- Includes Xbox input capability; teleport adds three more in a full session (wire cap 288).
-    assert(entries<=228 and h.reported.xbox_keys_supported==false,'status entries: '..entries)
+    assert(entries<=230 and h.reported.xbox_keys_supported==false,'status entries: '..entries)
     local missing=harness();missing.runtime:start();missing.inbox={action='set_team_immortal',team='red',key_start='ON'};missing:tick()
     assert(not missing.result.ok and missing.reported.immortal_supported==false)
 end)
@@ -1023,14 +1023,14 @@ test('unit rules: the card reaches the module, its value goes lower case, and th
     local set={}
     local rules={set=function(_,id,rule,value)set[#set+1]={id,rule,value};return {ok=true,message='saved',spawned_count=0} end,
         status=function()return {text='BP_Monster_MoTian:lock=kill'} end}
-    h.runtime=h.new({unitRules=rules});h.runtime:start()
+    h.runtime=h.new({unitRules=rules,support={swordFormation={},status=function()return {}end,tick=function()end}});h.runtime:start()
     h.inbox={action='set_unit_rule',unit_id='BP_Monster_MoTian',key_spawn='LOCK',key_start='KILL'};h:tick()
     assert(h.result.ok and set[1][1]=='BP_Monster_MoTian' and set[1][2]=='lock' and set[1][3]=='kill')
-    assert(h.reported.unit_rules_supported==true and h.reported.unit_rules=='BP_Monster_MoTian:lock=kill')
+    assert(h.reported.unit_rules_supported==true and h.reported.doctor_ritual_supported==true and h.reported.unit_rules=='BP_Monster_MoTian:lock=kill')
     local none=harness()
     none.runtime=none.new({});none.runtime:start()
     none.inbox={action='set_unit_rule',unit_id='BP_Monster_MoTian',key_spawn='LOCK',key_start='KILL'};none:tick()
-    assert(not none.result.ok and none.reported.unit_rules_supported==false and none.reported.unit_rules=='')
+    assert(not none.result.ok and none.reported.unit_rules_supported==false and none.reported.unit_rules=='' and none.reported.doctor_ritual_supported==nil)
 end)
 test('relay settings, intake and start use the same panel and key dispatcher',function()
     local h=harness();local time=0;h.env.os.clock=function()return time end

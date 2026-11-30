@@ -78,6 +78,11 @@ function M.new(o)
         r.swapping=true;dirty=true
         local called,result=pcall(o.swap,r,wanted,why,sample)
         r.swapping=false
+        if called and result and result.waiting then
+            r.retryAt=o.now()+2;r.issue=result.message
+            state(r,'phase_pending')
+            return answer(false,r.issue)
+        end
         if not called or not result or not result.ok then
             r.issue=called and result and result.message or '转换返回异常'
             if o.log then o.log('[CompanionForm] '..r.id..' '..tostring(wanted)..' '..why..' 回读失败 '..r.issue) end

@@ -607,6 +607,8 @@ function Runtime.new(options)
         out.immortal_companion=immortal.companion==true
         out.immortal_locked=immortal.locked or 0
         out.immortal_failures=immortal.failures or 0
+        out.immortal_unprotected=immortal.unprotected or 0
+        out.immortal_pending_restore=immortal.pending_restore or 0
         out.immortal_breaches=immortal.breaches or 0
         out.immortal_message=immortal.message or ''
         local clockHUD=options.clockHUD and options.clockHUD:status() or {}
@@ -759,6 +761,8 @@ function Runtime.new(options)
         out.battle_local_supported=true
         out.execution_minions_rule_supported=true
         out.entourage_rule_supported=true
+        if options.support and options.support.swordFormation and options.unitRules then out.fire_copper_supported=true end
+        if options.support and options.support.swordFormation and options.unitRules then out.doctor_ritual_supported=true end
         local body=options.support and options.support.hunBody
         out.hun_body_probe_supported=body~=nil
         out.fun_supported=not not options.funFeatures

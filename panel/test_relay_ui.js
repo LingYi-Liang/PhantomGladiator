@@ -30,3 +30,14 @@ for(const lang of ['zh','en','ja','fr','de','es']) {
  if(lang!=='zh')assert(!dialog.includes('接力先加蓝红候补')&&!c.summonQueueSettingsHTML().includes('接力结束：'),lang);
 }
 console.log('relay_ui: PASS (configurable cadence, three modes, reserve-only start and resumed relay)');
+for (const lang of ['zh','en']) {
+  i18n.set(lang);
+  Object.assign(c.S.immortal,{failures:5,unprotected:1,pendingRestore:2});
+  c.renderBattle();
+  assert(box.innerHTML.includes(i18n.t('immortal.unprotected',{n:'1'})) && box.innerHTML.includes(i18n.t('immortal.restoring',{n:'2'})));
+  Object.assign(c.S.immortal,{unprotected:0,pendingRestore:0});c.renderBattle();
+  assert(!box.innerHTML.includes('field-note-warn')&&!box.innerHTML.includes(i18n.t('immortal.history',{n:'5'})));
+  c.S.immortal.unprotected=null;c.renderBattle();
+  assert(box.innerHTML.includes(i18n.t('immortal.history',{n:'5'})),'older mods provide historical counts only');
+}
+console.log('PASS active protection warnings, recovered state and historical-only older game scripts');

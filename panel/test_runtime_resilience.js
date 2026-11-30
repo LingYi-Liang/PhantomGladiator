@@ -29,7 +29,7 @@ function harness(handler, lang = 'zh') {
   };
   vm.runInNewContext(source, context);
   return {
-    rt: context.window.PGRuntime, requests, i18n,
+    rt: context.window.PGRuntime, requests, i18n, setTimeout:context.setTimeout, clearTimeout:context.clearTimeout,
     hide(value){doc.hidden=value;visibility.forEach(fn=>fn());},
     async advance(ms) {
       const end = now + ms;
@@ -44,6 +44,52 @@ function harness(handler, lang = 'zh') {
 }
 
 (async () => {
+  if (!only || only === 'selection') {
+    const late = deferred(), sent = [];
+    let confirm = true, selection = null;
+    const h = harness((path,opts) => {
+      if (path.startsWith('/api/status')) {
+        const snapshot = status();
+        if (selection) Object.assign(snapshot.game.values, {current_unit:selection.unit_id, current_team:selection.team, current_count:String(selection.count)});
+        return Promise.resolve(response(snapshot));
+      }
+      if (path === '/api/catalog') return late.promise;
+      if (path === '/api/command') {
+        const body = JSON.parse(opts.body); sent.push(body);
+        if (confirm) selection = body;
+        return Promise.resolve(response({id:sent.length}));
+      }
+      return Promise.resolve(response({}));
+    });
+    await flush();
+    const app = fs.readFileSync(__dirname+'/prototype/app.js','utf8');
+    const ui = {selectedId:'BP_Test',team:'red',count:2};
+    const c = {ui,RT:h.rt,S:h.rt.state,selected:()=>ui.selectedId,renderSelection(){},setTimeout:h.setTimeout,clearTimeout:h.clearTimeout};
+    vm.createContext(c);
+    const from=app.includes('  let syncRequest')?'  let syncRequest':'  function scheduleSync()';
+    vm.runInContext(app.slice(app.indexOf(from),app.indexOf('  // Translated text for known codes',app.indexOf(from))),c);
+    h.rt.subscribe(e=>{
+      if (e.type==='game'||e.parts?.has('sel')) c.scheduleSync();
+      if (e.parts?.has('catalog')) c.selectionCatalogReady();
+    });
+    c.scheduleSync();await h.advance(1400);
+    assert.equal(sent.length,0,'no class has been resolved yet');
+    const entries=catalog(66);
+    entries.units.push({...entries.units[0],id:'/Game/Other/BP_Test.BP_Test_C',codex_entry_kind:'alias'});
+    late.resolve(response(entries));await flush();await h.advance(10000);
+    assert.equal(sent.length,1,'a late real catalog must resume the selected card');
+    assert.deepEqual(sent[0],{action:'select_unit',unit_id:'/Game/BP_Test.BP_Test_C',team:'red',count:2});
+    assert.deepEqual({...h.rt.state.synced},{unit_id:'BP_Test',team:'red',count:2});
+    assert.equal(vm.runInContext('syncRequest.pending',c),false,'native selection readback suffices when the receipt is missing');
+    selection={...selection,unit_id:'/Game/Other/BP_Test.BP_Test_C'};await h.advance(550);
+    assert.equal(h.rt.state.synced,null,'a different class with the same short name is not the selected card');
+    selection={...selection,unit_id:'/game/BP_Test.BP_Test_C'};await h.advance(550);
+    assert.equal(h.rt.state.synced.unit_id,'BP_Test','Unreal path casing must not prevent confirmation');
+    confirm=false;ui.count=4;c.scheduleSync();await h.advance(18000);
+    assert.equal(sent.length,3,'two selection attempts total for the unacknowledged new count');
+    assert.equal(vm.runInContext('syncRequest.pending',c),false,'a missing real-runtime receipt must have a deadline');
+    assert(sent.every(r=>r.action==='select_unit'));
+  }
   if (!only || only==='hidden') {
     const h=harness(()=>Promise.resolve(response(status())));await flush();
     const count=()=>h.requests.filter(r=>r.path.startsWith('/api/status')).length;

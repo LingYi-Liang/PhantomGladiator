@@ -252,7 +252,7 @@ function Arena.new(options)
             end
             if options.onUnitsChanged then
                 copy[#copy+1]={actor=unit.actor,team=unit.team,class_path=unit.class_path,formation=unit.formation,
-                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true}
+                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true,stand=unit.stand==true,reserve=unit.dormant==true}
             end
         end
         if not options.onUnitsChanged then return true end
@@ -421,6 +421,10 @@ function Arena.new(options)
         if side=='opposing' and (owner.team=='blue' or owner.team=='red') then team=owner.team=='blue' and 'red' or 'blue';aid=true end
         local unit={actor=actor,team=team,class_path=classPath,slot=next_slot(team),summoner=owner.actor,needsJoin=true,aid=aid}
         units[#units+1]=unit
+        if not aid and owner.formationGroup and owner.formationGroup.sharedHealthAnchor then
+            unit.formationGroup=owner.formationGroup
+            unit.formationName=actor_name(actor)
+        end
         registerRoster(unit,owner.rosterWorld,owner)
         local synced=notify_units()
         -- The numbers the player set for this side go on what its units summon too.
@@ -465,8 +469,8 @@ function Arena.new(options)
     end
     local function action_busy(unit)
         if not options.actionBusy then return false end
-        local ok,value=invoke('actionBusy',unit.actor)
-        return not ok or value~=false
+        local ok,value,reason=invoke('actionBusy',unit.actor)
+        return not ok or value~=false,reason
     end
     local function keep_opponent(unit,fresh)
         if not options.keepOpponent or not unit then return false end
@@ -903,8 +907,26 @@ function Arena.new(options)
                 unit.protectedPair=nil
             end
             -- The game's fall safety can hold a unit in the air with combat blocked (options.unstick, main.lua).
-            if scan and options.unstick and not action_busy(unit)then
-                invoke('unstick',unit.actor,unit.assignedTarget,unit.class_path)
+            if scan and options.unstick then
+                local occupied,reason=action_busy(unit)
+                if (not occupied or reason=='montage') and unit.class_path==options.groundCheckClass and options.resumeGroundCheck
+                    and now>=(unit.groundRetryAt or 0) then
+                    local function current()
+                        if not battleActive or busy or revision~=rosterRevision or not fighting(unit) or phase_busy(unit)
+                            or keep_opponent(unit,true) or keep_opponent(original,true) then return false end
+                        local held,why=action_busy(unit)
+                        return not held or why=='montage'
+                    end
+                    local ok,resolved,attempted=invoke('resumeGroundCheck',unit.actor,unit.class_path,current)
+                    if not battleActive or busy or revision~=rosterRevision then return end
+                    if ok and attempted then
+                        if not resolved then unit.groundRetryAt=now+5 end
+                        occupied=true -- leave movement to the native script for this scan
+                    elseif not occupied and (not ok or resolved~=nil) then
+                        occupied=not may_maintain(unit,revision) or keep_opponent(unit,true) or keep_opponent(original,true)
+                    end
+                end
+                if not occupied then invoke('unstick',unit.actor,unit.assignedTarget,unit.class_path) end
                 if not battleActive or busy or revision~=rosterRevision then return end
                 if not fighting(unit) or phase_busy(unit) then goto continueCombat end
             end
@@ -1015,10 +1037,27 @@ function Arena.new(options)
 
     -- Keep uncertain staged objects owned until both they and their positively linked helpers are gone.
     local retiring,syncPending={},false
-    local function remember(actor,world)
-        local key=actor_key(actor)
-        if key and not retiring[key] then retiring[key]={actor=actor,name=actor_name(actor),world=world} end
+    local function knownName(actor)
+        if live(actor)~=true then return nil end
+        local ok,name=invoke('name',actor)
+        if ok and type(name)=='string' and name~='' and name~='nil' and not name:lower():match('^unknown%(') then return name end
+    end
+    local function remember(actor,world,key)
+        key=key or actor_key(actor)
+        if key and not retiring[key] then
+            retiring[key]={actor=actor,name=actor_name(actor),world=world,worldKey=actor_key(world),key=key}
+        end
         return key
+    end
+    local function blocksSwap(unit)
+        for _,item in pairs(retiring)do
+            if not item.replacedUnit or item.replacedUnit==unit then return true end
+        end
+        return false
+    end
+    local function eligibleHelper(ownerKey,childKey)
+        local member=unit_by_key(childKey)
+        return childKey and childKey~=ownerKey and (not member or (member.team=='companion' and actor_key(member.summoner)==ownerKey))
     end
     -- Take one ownership snapshot per group on the game thread, before destroying any of its actors.
     -- Missing evidence stays pending. A snapshot is never reused on another cleanup pass.
@@ -1042,41 +1081,66 @@ function Arena.new(options)
         end
         return result
     end
+    local function canRetire(item,actor)
+        local got,world=invoke('getWorld')
+        local current=got and actor_key(world)
+        if not current or current~=(item.worldKey or actor_key(item.world)) or removed(actor)~=false
+            or actor_key(actor)~=item.key or knownName(actor)~=item.name then return false end
+        if options.inCompanionWorld then
+            local ok,same=invoke('inCompanionWorld',actor,world)
+            return ok and same==true
+        end
+        return true
+    end
     local function retryRetirement(item)
         item.delay=math.min(8,(item.delay or .5)*2)
         item.retryAt=current_time()+item.delay
-        invoke('quarantineCompanion',item.actor)
+        if item.outgoingQueen then item.children=true end
+        if canRetire(item,item.actor) then invoke('quarantineCompanion',item.actor) end
         return false
     end
-    local function retire(actor,world,withChildren,groups)
+    local function retire(actor,world,withChildren,groups,expected)
         local gone=removed(actor)
         if gone==true then return true end
-        local key=remember(actor,world)
+        local key=expected and expected.key or remember(actor,world)
         if not key then return false end
         local item=retiring[key]
-        if item.name~=actor_name(actor) or actor_key(item.world)~=actor_key(world) then return false end
+        if not item or (expected and item~=expected) or (item.worldKey or actor_key(item.world))~=actor_key(world) then return false end
         item.children=item.children or withChildren
         if gone~=false then return false end
-        if options.inCompanionWorld then
-            local checked,same=invoke('inCompanionWorld',actor,world)
-            if not checked or same~=true then item.retryAt=current_time()+2;return false end
-        end
+        if not canRetire(item,actor) then item.retryAt=current_time()+2;return false end
         if item.children then
+            local complete=true
+            local function retireHelper(child)
+                if not item.replacedUnit then retire(child,world,false);return end
+                if removed(child)==true then return end
+                local id,name=actor_key(child),knownName(child)
+                if not id or not name then complete=false;return end
+                if not eligibleHelper(key,id) or retiring[id] then return end
+                local helper={actor=child,key=id,name=name,world=world,worldKey=item.worldKey,replacedUnit=item.replacedUnit}
+                retiring[id]=helper;retire(child,world,false,nil,helper)
+            end
             if groups then
                 local children=groups[key]
                 if not children then return retryRetirement(item) end
                 for _,child in ipairs(children)do
-                    if actor_key(child.actor)==child.key and actor_name(child.actor)==child.name then retire(child.actor,world,false) end
+                    if actor_key(child.actor)==child.key and actor_name(child.actor)==child.name then retireHelper(child.actor) end
                 end
             else
                 local read,children=invoke('companionChildren',actor,world)
                 if not read or type(children)~='table' then return retryRetirement(item) end
-                for _,child in ipairs(children)do retire(child,world,false) end
+                for _,child in ipairs(children)do retireHelper(child) end
             end
+            if not complete then return retryRetirement(item) end
             item.children=nil
+            if not canRetire(item,actor) then return false end
         end
         invoke('destroy',actor)
-        if removed(actor)==true then retiring[key]=nil;return true end
+        if removed(actor)==true then
+            retiring[key]=nil
+            if item.replacedUnit and item.retryAt then log('沐小葵前一形态或替身补回收已确认 '..item.name) end
+            return true
+        end
         return retryRetirement(item)
     end
     local function cleanupStep(action,...)
@@ -1091,19 +1155,33 @@ function Arena.new(options)
         if syncPending then syncPending=not notify_units() end
         if not next(retiring) then return not syncPending end
         local got,world=invoke('getWorld')
-        if not got or live(world)~=true then return false end
+        local currentWorld=got and actor_key(world)
+        if not currentWorld then return false end
         local now=current_time();local due,owners={},{}
         for key,item in pairs(retiring)do
-            local gone=removed(item.actor)
-            if actor_key(item.world)~=actor_key(world) or gone==true or gone==false and actor_name(item.actor)~=item.name then
+            local savedWorld=item.worldKey or actor_key(item.world)
+            local gone
+            if savedWorld==currentWorld then gone=removed(item.actor) end
+            if savedWorld and savedWorld~=currentWorld then
                 retiring[key]=nil
+            elseif gone==true then
+                retiring[key]=nil
+                if item.replacedUnit and item.retryAt then log('沐小葵前一形态或替身延迟退场已确认 '..item.name) end
             elseif gone==false and (not item.retryAt or now>=item.retryAt) then
-                due[#due+1]=item
-                if item.children then owners[#owners+1]=item.actor end
+                local id,name=actor_key(item.actor),knownName(item.actor)
+                if (id and id~=key) or (name and name~=item.name) then
+                    retiring[key]=nil
+                elseif id and name then
+                    due[#due+1]=item
+                    if item.children then owners[#owners+1]=item.actor end
+                else item.retryAt=now+1
+                end
             end
         end
         local groups=childGroups(owners,world)
-        for _,item in ipairs(due)do retire(item.actor,item.world,false,groups) end
+        for _,item in ipairs(due)do
+            if retiring[item.key]==item and retire(item.actor,item.world,false,groups,item) then retiring[item.key]=nil end
+        end
         return next(retiring)==nil and not syncPending
     end
     function instance:recoverCompanionCleanup()
@@ -1205,7 +1283,9 @@ function Arena.new(options)
             end
             local function finish_one(actor,transform,parent)
                 if not options.finishSpawn then return true end
-                local called,done,why=invoke('finishSpawn',actor,transform,world,parent)
+                local mode
+                if not parent then mode=formation end
+                local called,done,why=invoke('finishSpawn',actor,transform,world,parent,nil,mode)
                 if called and done==true then return true end
                 failures=failures+1;cleanupRequired=true
                 log('FinishSpawn未确认；保留对象供F4清理: '..tostring(why or done))
@@ -1309,6 +1389,7 @@ function Arena.new(options)
             local function spawn_escorts(parent,group)
                 local okList,list=invoke('escortsFor',entry.path,formation)
                 if not okList or type(list)~='table' then return false end
+                local offeringIndex=0
                 for _,spec in ipairs(list) do
                     escortsWanted=escortsWanted+spec.count
                     if maxUnits>0 and #units+spec.count+(count-spawned)>maxUnits then
@@ -1324,6 +1405,10 @@ function Arena.new(options)
                             local slot=next_slot(team)
                             local transform=slot and spawn_transform(location,forward,team,slot)
                             if not transform then failures=failures+1; log('随行中止：站位无效'); return false end
+                            if spec.offering and staged and staged[1] then
+                                offeringIndex=offeringIndex+1
+                                require('boss_entourage').placeOffering(transform,staged[1].transform,offeringIndex)
+                            end
                             log(string.format('召唤阶段=随行 %d/%d unit=%s 跟随=%s team=%s slot=%d position=%.1f,%.1f,%.1f',index,spec.count,
                                 spec.path,actor_name(parent),team,slot,transform.Translation.X,transform.Translation.Y,transform.Translation.Z))
                             local _,stop=spawn_one(escortCls,spec.path,slot,transform,{parent=parent,parent_path=entry.path,entry=escortEntry},spec.formation and group or nil)
@@ -1345,7 +1430,7 @@ function Arena.new(options)
                 local group=formation and {} or nil
                 if group and options.retireFormation then group.retire=options.retireFormation(entry.path)==true end
                 staged=nil
-                local nativeTeam=team=='blue' or team=='red' or (team=='companion' and options.companionFormation
+                local nativeTeam=team=='blue' or team=='red' or team=='neutral' or (team=='companion' and options.companionFormation
                     and options.companionFormation(entry.path)==true)
                 if group and group.retire and options.prepareFormation and nativeTeam then
                     group.nativeFormation=true;group.forming=true;staged={}
@@ -1398,9 +1483,9 @@ function Arena.new(options)
     end
 
     function instance:companionRollbackReady(actor)
-        if busy or syncPending or next(retiring) or spawn_block() then return false end
+        if busy or syncPending or spawn_block() then return false end
         local unit=unit_by_key(actor_key(actor))
-        return unit and unit.team=='companion' and unit.companionSpec~=nil and removed(actor)==false
+        return unit and unit.team=='companion' and unit.companionSpec~=nil and not blocksSwap(unit) and removed(actor)==false
     end
     local function clearCompanionHelpers(actor)
         local unit=unit_by_key(actor_key(actor))
@@ -1411,19 +1496,47 @@ function Arena.new(options)
         return clean
     end
     function instance:clearCompanionHelpers(actor)return cleanupStep(clearCompanionHelpers,actor)end
+    -- Snapshot only the outgoing form and its native, owner-verified helpers. Nothing here is retired until commit.
+    local function outgoingForms(unit,oldKey,newKey,children,world,worldKey)
+        local plan={}
+        for i=0,#children do
+            local actor=i==0 and unit.actor or children[i]
+            local gone=removed(actor)
+            if i==0 or gone~=true then
+                local key,name=actor_key(actor),knownName(actor)
+                if gone~=false or not key or not name or key==newKey or retiring[key] then return nil end
+                if i==0 then
+                    if key~=oldKey or unit_by_key(key)~=unit then return nil end
+                elseif not eligibleHelper(oldKey,key) then return nil end
+                if options.inCompanionWorld then
+                    local ok,same=invoke('inCompanionWorld',actor,world)
+                    if not ok or same~=true then return nil end
+                end
+                plan[key]={actor=actor,name=name,key=key,world=world,worldKey=worldKey,replacedUnit=unit}
+            end
+        end
+        return plan
+    end
     function instance:replaceCompanion(record,wanted,why,initial)
         return run(function()
             local fail=function(message,uncertain)return {ok=false,message=message,uncertain=uncertain}end
             local P=require('companion_profile')
             local path=wanted==2 and P.second or P.first
-            local unit=unit_by_key(actor_key(record.actor))
-            if syncPending or not unit or unit.team~='companion' or not unit.companionSpec or not P.phase(unit.class_path)
-                or unit.class_path==path or removed(unit.actor)~=false or next(retiring)
+            local oldKey=actor_key(record.actor)
+            local unit=unit_by_key(oldKey)
+            if not unit or unit.team~='companion' or not unit.companionSpec or not P.phase(unit.class_path)
+                or unit.class_path==path or removed(unit.actor)~=false
                 or spawn_block() or state=='cleanup_pending' or state=='restore_pending' then return fail('当前单位或生成保护尚未就绪') end
+            if syncPending or blocksSwap(unit) then
+                return {ok=false,waiting=true,message='前次形态交接尚在收尾，请稍后再切换'}
+            end
             local old=unit.actor
+            local oldName=knownName(old)
             local okW,world=invoke('getWorld')
             local allowed,yes,reason=invoke('canSpawn',path)
-            if not okW or live(world)~=true or not allowed or not yes then return fail(reason or '地图或目标类不可用') end
+            local worldKey=okW and actor_key(world)
+            if not worldKey or not allowed or not yes then return fail(reason or '地图或目标类不可用') end
+            if not oldName or (record.key and record.key~=oldKey) or (record.name and record.name~=oldName) then return fail('原形态身份已变化') end
             local okReg,registered=pcall(catalog.registerPath,catalog,path)
             if not okReg or not registered then return fail('目标形态登记失败') end
             local resolved,cls,err,entry=pcall(catalog.resolvePath,catalog,path)
@@ -1432,16 +1545,18 @@ function Arena.new(options)
             if not got or not transfer then return fail(detail or '切换前状态未确认') end
             local guarded,guardError=guard_call('begin');if not guarded then return fail(guardError) end
             local spawned,new,errorText,outcome=invoke('spawnClass',cls,transfer.transform,world,entry,'companion')
-            if not spawned or live(new)~=true or unit_by_key(actor_key(new)) then
+            local candidate=spawned and actor_key(new)
+            if not candidate or unit_by_key(candidate) or retiring[candidate] then
                 if spawned and outcome=='not_started' and guard_call('complete') then return fail(errorText) end
                 unknownSpawn=true;return fail('生成结果未知，已停止切换',true)
             end
-            local newKey=remember(new,world)
+            local newKey=remember(new,world,candidate)
+            local staged=newKey and retiring[newKey]
             local function abort(message)
-                local gone=retire(new,world,transfer.finished and wanted==2)
-                return fail(message,not gone or next(retiring)~=nil)
+                local gone=retire(new,world,transfer.finished and wanted==2,nil,staged)
+                return fail(message,not gone or blocksSwap(unit))
             end
-            if not newKey or not guard_call('complete') then unknownSpawn=true;return abort('暂存所有权未确认') end
+            if not staged or not guard_call('complete') then unknownSpawn=true;return abort('暂存所有权未确认') end
             transfer.finished=true
             local finished,ok,detail=invoke('finishSpawn',new,transfer.transform,world,nil,true)
             if not finished or ok~=true then return abort(detail or '新形态初始化失败') end
@@ -1451,23 +1566,33 @@ function Arena.new(options)
             if not wrote or verified~=true then return abort(problem or '生命、目标或场景变化，保留原形态') end
             local read,children=invoke('companionChildren',old,world)
             if not read or type(children)~='table' then return abort('原形态配合单位未确认') end
+            local outgoing=outgoingForms(unit,oldKey,newKey,children,world,worldKey)
+            if not outgoing then return abort('原形态或配合单位归属未确认，保留原形态') end
+            outgoing[oldKey].outgoingQueen=unit.class_path==P.second
             if options.companionCommitReady then
                 local readCurrent,current=invoke('companionCommitReady',record,new,transfer,world)
                 if not readCurrent or current~=true then return abort('提交前战斗或资源发生变化，保留原形态') end
             end
-            -- Record the replacement identity before committing, while both actors are still owned.
-            local named,newName=invoke('name',new)
-            if not named or type(newName)~='string' or newName=='' or newName:lower():match('^unknown%(') then return abort('新形态身份读回失败') end
-            -- A failed destroy leaves the original in charge. An unreadable result blocks further swaps.
-            invoke('destroy',old)
-            local gone=removed(old)
-            if gone~=true then
-                local result=abort('原形态回收未确认');result.uncertain=result.uncertain or gone==nil;return result
+            local gotWorld,currentWorld=invoke('getWorld')
+            local newName=knownName(new)
+            local hpRead,newHP=invoke('hp',new)
+            if not gotWorld or actor_key(currentWorld)~=worldKey or not newName or actor_key(new)~=newKey or retiring[newKey]~=staged
+                or (staged.name and not staged.name:lower():match('^unknown%(') and staged.name~=newName)
+                or not hpRead or not finite(newHP) or newHP<=0 or removed(new)~=false or removed(old)~=false
+                or knownName(old)~=oldName or outgoing[oldKey].name~=oldName then
+                return abort('提交前形态身份或世界未确认，保留原形态')
             end
-            for _,child in ipairs(children)do retire(child,world) end
-            if removed(new)~=false or actor_key(new)~=newKey then return abort('原形态已回收，新形态失效，请检查场上状态') end
+            -- Move the existing roster slot and its saved recipe before any native retirement callback.
+            -- From here on, only the captured outgoing actors can be destroyed.
             unit.actor,unit.key,unit.class_path=new,newKey,path;retiring[newKey]=nil
-            syncPending=not notify_units()
+            for key,item in pairs(outgoing)do retiring[key]=item end
+            syncPending=true
+            local ran,detail=pcall(recoverRetired)
+            if not ran then log('形态已交接，回收将在后续更新继续 '..tostring(detail)) end
+            local pending=retiring[oldKey]
+            if pending==outgoing[oldKey] and pending.outgoingQueen then pending.children=true end
+            log('沐小葵形态交接 原='..outgoing[oldKey].name..' 新='..newName..' 名册同步='..tostring(not syncPending)
+                ..' 旧形态与替身待回收='..tostring(blocksSwap(unit)))
             return {ok=true,actor=new,key=newKey,name=newName}
         end)
     end

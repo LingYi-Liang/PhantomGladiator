@@ -14,6 +14,7 @@
 -- Every write is read back and logged. Nothing shared is changed: class defaults, assets and the player
 -- stay as they are; only the companion's own components are written.
 local U=require('ue_observe')
+local Rescue=require('companion_rescue')
 local Companion={}
 local FOLLOW='/SGameAI/Data/IdleStateData_Follow.IdleStateData_Follow_C'
 local FRIENDLY=0 -- ETeamAttitude
@@ -356,12 +357,15 @@ function Companion.new(options)
     local function fmt(d)return d and string.format('%.1fm',d) or '?' end
     local function at(actor)
         if not options.getLocation then return nil end
-        local ok,p=pcall(options.getLocation,actor)
-        if not ok or type(p)~='table' then return end
+        local ok,p=pcall(function()
+            local v=options.getLocation(actor)
+            return {X=v.X,Y=v.Y,Z=v.Z}
+        end)
+        if not ok then return end
         for _,v in ipairs({'X','Y','Z'})do
             local n=p[v];if type(n)~='number' or n~=n or math.abs(n)==math.huge then return end
         end
-        return {X=p.X,Y=p.Y,Z=p.Z}
+        return p
     end
     local function metres(a,b)
         if not a or not b then return nil end
@@ -534,7 +538,7 @@ function Companion.new(options)
     end
 
     -- Beside the player, 2.5 m toward where the companion stood; slot n (recall) turns that by RECALL_FAN each.
-    local function teleport(record,actor,player,d,now,why,slot)
+    local function teleport(record,actor,player,d,now,why,slot,destination,verify)
         local profile=not slot and options.profile and options.profile(actor)
         if profile and profile.unstuck==0 then return false end
         record.teleportAt=now
@@ -548,15 +552,137 @@ function Companion.new(options)
             local turn=(slot-1)*RECALL_FAN
             dx,dy=dx*math.cos(turn)-dy*math.sin(turn),dx*math.sin(turn)+dy*math.cos(turn)
         end
-        local dest={X=pa.X+dx*250,Y=pa.Y+dy*250,Z=pa.Z+30}
+        local dest=destination or {X=pa.X+dx*250,Y=pa.Y+dy*250,Z=pa.Z+30}
         local okRot,rot=pcall(function()return actor:K2_GetActorRotation()end)
         local called,moved=pcall(function()return actor:K2_TeleportTo(dest,okRot and rot or {Pitch=0,Yaw=0,Roll=0})end)
-        self.teleports=self.teleports+1
-        record.farSince,record.stuckSince=nil,nil
-        if self.teleports<=TELEPORT_LINES then
-            say((why or '传送到玩家身边')..' '..className(actor)..' 原距离='..fmt(d)..' 调用='..tostring(called)..' 返回='..show(moved)..' 读回距离='..fmt(distance(actor,player)))
+        local after=distance(actor,player)
+        local arrived=called and U.unwrap(moved)==true and after~=nil and after<=RECALL_NEAR_M and (not verify or verify())
+        if arrived then
+            self.teleports=self.teleports+1
+            record.farSince,record.stuckSince,record.obstacle=nil,nil,nil
         end
-        return called and U.unwrap(moved)==true
+        self.teleportLines=(self.teleportLines or 0)+1
+        if self.teleportLines<=TELEPORT_LINES then
+            say((why or '传送到玩家身边')..' '..className(actor)..' 原距离='..fmt(d)..' 调用='..tostring(called)..' 返回='..show(moved)..' 读回距离='..fmt(after)..' 到位='..tostring(arrived))
+        end
+        return arrived
+    end
+
+    -- Observe this follower and its actual goal. Damage other fighters deal to that goal
+    -- is not progress by this follower. Only repeated physical obstruction permits a return.
+    -- Two geometry probes per support pass. Deferred observations keep their turn
+    -- on their own roster record, so removal/phase changes cannot leave callbacks behind.
+    local firstProbe,secondProbe,openProbes,ticket=nil,nil,0,0
+    local function takeProbe(watch)
+        if watch==firstProbe then firstProbe=nil
+        elseif watch==secondProbe then secondProbe=nil
+        elseif openProbes>0 then openProbes=openProbes-1
+        else
+            if not watch.ticket then ticket=ticket+1;watch.ticket=ticket end
+            return false
+        end
+        watch.ticket=nil
+        return true
+    end
+    local function obstacleRecovery(record,actor,player,target,now,inCombat)
+        if not record.followState or not options.canRecover or not options.getWorld or not options.hp then return false end
+        local watch=record.obstacle
+        if now<(record.obstacleAt or 0) then return watch and (watch.retry~=nil or watch.ticket~=nil) end
+        record.obstacleAt=now+2
+        local profile=options.profile and options.profile(actor)
+        if profile and profile.unstuck~=1 then record.obstacle=nil;return false end
+        local here,there=at(actor),at(player)
+        local goal=there
+        if target then goal=at(target) end
+        local d,gap=metres(here,there),metres(here,goal)
+        local read,hp=pcall(options.hp,actor)
+        local world=options.getWorld()
+        if not d or not gap or d<1 or d>=TELEPORT_M or not controllable(player)
+            or not target and d<=(profile and profile.distance or FOLLOW_START_M) and not (inCombat and (hatredCount(player) or 0)>0)
+            or target and (not goal or metres(there,goal)>ENGAGE_M and onHatredList(player,target)~=true)
+            or not read or type(hp)~='number' or hp<=0 or not U.valid(world) then record.obstacle=nil;return false end
+        local goalKey,playerKey,worldKey=U.key(target or player),U.key(player),U.key(world)
+        local goalName=identity(target or player)
+        if not goalName or not goalKey or not playerKey or not worldKey then record.obstacle=nil;return false end
+        if not watch or watch.goal~=goalKey or watch.name~=goalName or watch.combat~=inCombat
+            or watch.player~=playerKey or watch.world~=worldKey or now-watch.last>3 or now<watch.last
+            or metres(watch.from,here)>=1 or gap<watch.gap-1 or hp<watch.hp-.1 then
+            record.obstacle={goal=goalKey,name=goalName,combat=inCombat,player=playerKey,world=worldKey,
+                from=here,gap=gap,hp=hp,last=now,since=now,attempt=0}
+            return false
+        end
+        watch.last,watch.hp=now,hp
+        if now-watch.since<4 then return false end
+        if watch.retry and now<watch.retry then
+            if not options.canRecover(actor,target) then record.obstacle=nil;return false end
+            return true
+        end
+        if not takeProbe(watch) then return true end
+        local controller=U.field(actor,'Controller')
+        if not U.valid(controller) or U.key(U.field(controller,'Pawn'))~=U.key(actor) then record.obstacle=nil;return false end
+        local statusOK,status=pcall(function()return controller:GetMoveStatus()end)
+        status=tonumber(U.unwrap(status))
+        if not statusOK or (status~=0 and status~=MOVING) or not options.canRecover(actor,target)
+            or bossFight(actor,player) or target and isBoss(target) then record.obstacle=nil;return false end
+        local blocked=Rescue.trace(world,actor,player,target)
+        if not blocked or blocked(here,there)~=true or target and (blocked(here,goal)~=true or blocked(there,goal)~=false) then
+            record.obstacle=nil;return false
+        end
+        -- Native queries may outlast an order, a change of form, or clearing the arena.
+        local function current()
+            if not self.alive or units[U.key(actor)]~=record or record.obstacle~=watch or identity(actor)~=record.name
+                or not controllable(actor) or not controllable(player) or U.key(options.getPlayer())~=playerKey
+                or U.key(options.getWorld())~=worldKey or not U.inWorld(actor,world) or not U.inWorld(player,world)
+                or U.key(U.field(actor,'Controller'))~=U.key(controller) or U.key(U.field(controller,'Pawn'))~=U.key(actor)
+                or not Rescue.walking(player) or not Rescue.walking(actor) or bossFight(actor,player)
+                or (options.busy and options.busy(actor)) or not options.canRecover(actor,target)
+                or (metres(at(player),there) or math.huge)>.5 or (metres(at(actor),here) or math.huge)>.5 then return false end
+            local active=options.profile and options.profile(actor)
+            if active and active.unstuck~=1 then return false end
+            local state=tagName(U.field(aiOf(actor),'CurrentStateTag'))
+            if inCombat then
+                local enemy,known=options.combatTarget(actor)
+                if not state:find('Combat',1,true) or known~=true or U.key(enemy)~=U.key(target)
+                    or target and (identity(enemy)~=goalName or not controllable(target) or not U.inWorld(target,world)
+                        or isBoss(target) or (metres(at(target),goal) or math.huge)>.5)
+                    or not target and hatredCount(actor)~=0 then return false end
+            elseif state~='AI.State.Idle' and state~='AI.State.Search' then return false end
+            for _,m in ipairs(options.members() or {})do
+                if m.team=='companion' and not m.stand and not m.aid and not m.reserve and U.key(m.actor)==U.key(actor) then return true end
+            end
+            return false
+        end
+        if not watch.retry then
+            if not current() then record.obstacle=nil;return true end
+            if status~=MOVING then
+                local helper=StaticFindObject('/Script/AIModule.Default__AIBlueprintHelperLibrary')
+                if not U.valid(helper) or not pcall(function()helper:SimpleMoveToActor(controller,target or player)end) then
+                    record.obstacle=nil;return false
+                end
+            end
+            watch.retry=now+4
+            if (self.obstacleLines or 0)<24 then
+                self.obstacleLines=(self.obstacleLines or 0)+1
+                say('障碍复核 随从='..record.name..' 目标='..goalName..' 距玩家='..fmt(d)..' 移动状态='..status..'；等待实际位移')
+            end
+            return true
+        end
+        local dest=Rescue.landing(actor,player,here,there,blocked,watch.attempt)
+        watch.attempt=watch.attempt+1;watch.retry=now+math.min(16,4*watch.attempt)
+        if not dest then
+            if watch.attempt==1 and (self.obstacleLines or 0)<24 then
+                self.obstacleLines=(self.obstacleLines or 0)+1
+                say('障碍脱困暂缓 随从='..record.name..'；未确认玩家一侧有可站立的落点')
+            end
+            return true
+        end
+        if not current() then record.obstacle=nil;return true end
+        local arrived=teleport(record,actor,player,d,now,'障碍脱困 '..record.name..' 目标='..tostring(identity(target or player))
+            ..' 停留秒数='..math.floor(now-watch.since),nil,dest,function()
+                return Rescue.arrived(actor,player,at(actor),at(player),dest,blocked)
+            end)
+        if arrived then self.stuck=(self.stuck or 0)+1;record.combatWatch=nil end
+        return true
     end
 
     local function engage(record,actor,ai,player,ours,recovering)
@@ -612,7 +738,10 @@ function Companion.new(options)
                 say('战斗目标未读回 随从='..record.name..' 距玩家='..fmt(d)..'；保留原生状态')
             end
         else record.targetUnknownAt=nil end
-        if not here or not known or not d or U.field(ai,'bAIStarted')~=true then record.combatWatch=nil;return end
+        if not here or not known or not d or U.field(ai,'bAIStarted')~=true then record.combatWatch=nil;record.obstacle=nil;return end
+        if target or hatredCount(actor)==0 then
+            if obstacleRecovery(record,actor,player,target,now,true) then return end
+        else record.obstacle=nil end
         local goal=target or player
         local gap=target and distance(actor,target) or d
         local key,name=U.key(goal),identity(goal)
@@ -688,12 +817,13 @@ function Companion.new(options)
             ..' 移动状态='..tostring(status)..'→'..tostring(statusOK and U.unwrap(after))..' 停留秒数='..math.floor(now-watch.since)..' 调用='..tostring(called))end
     end
 
-    local function keepUp(record,actor,player,state,d,now)
+    local function keepUp(record,actor,player,state,d,now,observe)
         if not d then return end
         local combat=state:find('Combat',1,true)~=nil
         local profile=options.profile and options.profile(actor)
         local follow=profile and profile.distance or FOLLOW_START_M
         local rescue=not profile or profile.unstuck==1
+        if not rescue then record.obstacle=nil end
         if record.followState and profile and (record.appliedDistance or FOLLOW_START_M)~=follow and now>=(record.nextDistanceTry or 0) then
             record.nextDistanceTry=now+2
             local ai=aiOf(actor);local bb=U.field(ai,'BlackboardComponent')
@@ -716,6 +846,7 @@ function Companion.new(options)
                 if not record.bossLogged then record.bossLogged=true;say('正在和BOSS打斗，距离'..fmt(d)..'也不传送')end
                 return
             end
+            if observe and record.followState and options.canRecover and not options.canRecover(actor,nil) then return end
             record.bossLogged=nil
             return teleport(record,actor,player,d,now)
         end
@@ -726,7 +857,9 @@ function Companion.new(options)
         local gait=d>math.max(RUN_M,follow+2) and 'run' or 'walk'
         setGait(record,actor,gait,now)
         setSpeed(record,actor,player,gait,now)
-        if d<=follow then record.farSince,record.stuckSince=nil,nil;return end
+        if d<=follow then record.farSince,record.stuckSince,record.obstacle=nil,nil,nil;return end
+        if observe and (state=='AI.State.Idle' or state=='AI.State.Search') and d<TELEPORT_M and rescue
+            and obstacleRecovery(record,actor,player,nil,now,false) then return end
         -- Stuck: no 2 m closer for STUCK_TELEPORT_SECONDS, hardly moved itself or a floor apart (see the constants).
         local here,there=at(actor),at(player)
         if not record.stuckSince or d<record.stuckBest-2 then
@@ -741,9 +874,11 @@ function Companion.new(options)
                     return
                 end
                 record.bossLogged=nil
-                self.stuck=(self.stuck or 0)+1
-                return teleport(record,actor,player,d,now,string.format('卡住%.0f秒跟不上（自己移动%s，高差%s），传送到玩家身边',
+                if observe and record.followState and options.canRecover and not options.canRecover(actor,nil) then record.stuckSince=nil;return end
+                local arrived=teleport(record,actor,player,d,now,string.format('卡住%.0f秒跟不上（自己移动%s，高差%s），传送到玩家身边',
                     now-record.stuckSince,fmt(moved),fmt(rise)))
+                if arrived then self.stuck=(self.stuck or 0)+1 end
+                return arrived
             end
         end
         if not record.farSince or d<record.farDistance-0.5 then
@@ -783,7 +918,18 @@ function Companion.new(options)
             local key=member.team=='companion' and U.key(member.actor)
             if key then live[key]=member end
         end
-        for key in pairs(units)do if not live[key] then units[key]=nil end end
+        firstProbe,secondProbe=nil,nil
+        for key,record in pairs(units)do
+            if not live[key] then units[key]=nil
+            else
+                local w=record.obstacle
+                if w and w.ticket and now>=(record.obstacleAt or 0) and (not w.combat or now>=(record.combatProbeAt or 0)) then
+                    if not firstProbe or w.ticket<firstProbe.ticket then secondProbe,firstProbe=firstProbe,w
+                    elseif not secondProbe or w.ticket<secondProbe.ticket then secondProbe=w end
+                end
+            end
+        end
+        openProbes=2-(firstProbe and 1 or 0)-(secondProbe and 1 or 0)
         if not next(live) then
             self.count=0
             if self.prepared>0 then self.message='随从已全部离场' end
@@ -860,7 +1006,7 @@ function Companion.new(options)
                         local ok=pointFollowKeys(record,ai,player)
                         if not record.keysLogged then record.keysLogged=true;say('跟随对象键指向玩家 读回='..ok..'/'..#record.followKeys)end
                     end
-                    keepUp(record,member.actor,player,state,d,now)
+                    keepUp(record,member.actor,player,state,d,now,not member.aid and not member.reserve)
                     if state:find('Combat',1,true) then
                         if d and d<TELEPORT_M and record.followState and not member.aid and not member.reserve then
                             combatRecovery(record,member.actor,ai,player,d,now,ours)
@@ -894,8 +1040,8 @@ function Companion.new(options)
                     record.watchAt=now
                     say('跟随观察 '..className(member.actor)..' 距玩家='..fmt(d)..' 状态='..state..' 闲置数据='..(ai and show(idleData(ai)) or '?'))
                 end
-            else record.combatWatch=nil;record.combatProbeAt=nil end
-          elseif units[key] then units[key].combatWatch=nil;units[key].combatProbeAt=nil end
+            else record.combatWatch=nil;record.combatProbeAt=nil;record.obstacle=nil end
+          elseif units[key] then units[key].combatWatch=nil;units[key].combatProbeAt=nil;units[key].obstacle=nil end
         end
         self.count=count
         if count==0 and self.prepared>0 then self.message='随从已全部离场' end

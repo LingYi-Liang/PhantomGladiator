@@ -37,6 +37,9 @@ end
 local function distance2(a,b)
     return (a.X-b.X)^2+(a.Y-b.Y)^2
 end
+local function reachable(from,top,body)
+    return from and top and distance2(from,top)<=1300^2 and math.abs(top.Z+body.half+3-from.Z)<=850
+end
 local function contains(list,actor)
     for _,value in ipairs(U.array(list) or {})do if same(value,actor) then return true end end
     return false
@@ -162,7 +165,7 @@ function LionNPC.new(options)
                     or (seat.blockedTop and same(seat.actor,actor) and distance2(candidate,seat.blockedTop)<minimum)
                     or (seat.nextPole and distance2(candidate,seat.nextPole.top)<minimum) then free=false;break end
             end
-            if free then return candidate end
+            if free and reachable(at,candidate,body) then return candidate end
         end
     end
     local function classOfPole()
@@ -206,7 +209,7 @@ function LionNPC.new(options)
                 local _,value=call(U.field(pole,'StandPoint'),'K2_GetComponentLocation')
                 local top=vector(value)
                 local gap=top and distance2(top,warp)
-                if gap and gap<=80^2 and math.abs(top.Z-warp.Z)<=180 and distance2(top,at)<=1300^2
+                if gap and gap<=80^2 and math.abs(top.Z-warp.Z)<=180 and reachable(at,top,body)
                     and (not closest or gap<closest) then
                     local mesh=U.field(pole,'SM_WoodPost_001')
                     local _,response=call(mesh,'GetCollisionResponseToChannel',pawnChannel)
@@ -616,7 +619,7 @@ function LionNPC.new(options)
             end
         end
         local stationary=(seat.body.mode==0 or seat.body.mode==5) and mode==seat.body.mode and inPlace
-        return physical or stationary,physical,inPlace,mode
+        return inPlace and (physical or stationary),physical,inPlace,mode
     end
     local function verifySeat(seat,now)
         local ready,physical,inPlace,mode=supported(seat,seat)
@@ -661,7 +664,10 @@ function LionNPC.new(options)
         local top=platform.top
         local to={X=top.X,Y=top.Y,Z=top.Z+seat.body.half+3}
         local dx,dy,dz=to.X-from.X,to.Y-from.Y,to.Z-from.Z
-        if dx*dx+dy*dy>1300^2 or math.abs(dz)>850 then return false end
+        if not reachable(from,top,seat.body) then
+            if not seat.confirmed then seat.retryFirst=true end
+            return false
+        end
         local first=not seat.confirmed
         if combat and not returning and not combat:beginHop(seat,first) then return false end
         if not restoreFlightCollision(seat.flight) then return false end
@@ -823,6 +829,7 @@ function LionNPC.new(options)
         if not flight.error and (not flight.arrived or now-flight.arrived<=1.25) then return end
         local reason=flight.error or '到达桩顶后未读到物理基底'
         say('跳桩待恢复 actor='..seat.key..' 读回='..reason)
+        if flight.first and flight.arrived and not flight.error then seat.retryFirst=true end
         if not flight.first and not flight.returning then
             seat.blockedTop=flight.platform.top
             if beginFlight(seat,seat,now,true) then return end
@@ -967,8 +974,16 @@ function LionNPC.new(options)
             end
         end
         local function opponent(actor,entry)
-            if entry.team=='companion' then return fieldTargets[U.key(actor)] end
-            return options.opponent(actor)
+            local key=U.key(actor)
+            local target
+            if entry.team=='companion' then target=fieldTargets[key] else target=options.opponent(actor) end
+            local pickup=pickups[key]
+            if pickup and pickup.planned and pickup.ended and now-pickup.ended<=4
+                and (not U.valid(target) or same(target,pickup.victim))
+                and active[U.key(pickup.source)] and options.challenge:holdsHead(actor,pickup.source) then
+                return pickup.source
+            end
+            return target
         end
         self.sources=active
         if not next(active) and not next(self.seats) and not next(pickups) then

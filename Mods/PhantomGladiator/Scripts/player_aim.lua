@@ -618,6 +618,7 @@ function Aim.new(options)
         local unit=unitOf(ability)
         if not unit or phaseBusy(unit) or (options.paused and options.paused()) then return nil end
         local onAlly=sameTeam(unit,U.key(owner))
+        if onAlly and options.formationSupportTarget and options.formationSupportTarget(ability,owner) then return nil end
         local phaseTarget=phaseAimOpponent(unit,owner)
         if not phaseTarget and not onStand and not onAlly and not isPlayer(owner) then return nil end
         local okTarget,target=true,phaseTarget
@@ -1180,7 +1181,8 @@ function Aim.new(options)
             if unit and companions[unit]~=nil and options.actorOf then options.xukongCast(options.actorOf(unit),name) end
         end
         if options.formationCast and (name=='GA_HuaShan_Story_Intro_C' or name=='GA_HuaShan_Troop_Healing_C'
-            or name=='GA_HuaShan_Troop_Resurrection_C') then options.formationCast(ability,name) end
+            or name=='GA_HuaShan_Troop_Resurrection_C' or name=='GA_HuaShan_Troop_Resurrection_01_C'
+            or name=='GA_HuaShan_Troop_Resurrection_02_C') then options.formationCast(ability,name) end
         local kind=skillKind(ability,name)
         if not kind then return nil end
         local unit=unitOf(ability)

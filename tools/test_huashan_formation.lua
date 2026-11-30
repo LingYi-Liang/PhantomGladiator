@@ -39,20 +39,22 @@ local function instance(path,outer)
 end
 PropertyTypes={ArrayProperty='array',SoftClassProperty='softclass',SoftObjectProperty='soft',InterfaceProperty='iface'}
 local badMembers,sharedDefault=false,false
-local function property(owner,name,kind)
+local function property(owner,name,kind,innerKind)
     local list=props[owner] or {};props[owner]=list
     local x={GetFName=function()return fn(name)end,GetFullName=function()return kind..' '..owner..':'..name end,
         IsA=function(_,t)return t==PropertyTypes[kind]end,
-        GetInner=function()return {GetFullName=function()return 'SoftObjectProperty '..owner..':Members.Members' end,
-            IsA=function(_,t)return t==PropertyTypes.SoftObjectProperty end}end}
+        GetInner=function()return {GetFullName=function()return (innerKind or 'SoftObjectProperty')..' '..owner..':'..name end,
+            IsA=function(_,t)return t==PropertyTypes[innerKind or 'SoftObjectProperty'] end}end}
     function x:ContainerPtrToValuePtr(o,index)assert(index==0 and o:IsValid() and o:GetClass()==cls(owner));return o end
     function x:ImportText(text,o,flags,sameOwner)
         assert(o==sameOwner and flags==0)
         if kind=='ArrayProperty' then
-            assert(#o.Members==0);o.Members={}
-            for p in text:gmatch('"([^"]+)"')do local a=assert(byPath[p]);o.Members[#o.Members+1]=a end
-            if badMembers then table.remove(o.Members)end
+            if name=='Members' then assert(#o.Members==0) end
+            o[name]={}
+            for p in text:gmatch('"([^"]+)"')do local a=assert(byPath[p]);o[name][#o[name]+1]=a end
+            if name=='Members' and badMembers then table.remove(o.Members)end
         else
+            if text=='None' and kind=='InterfaceProperty' then o[name]=nil;return end
             local a=assert(byPath[text:match('"([^"]+)"') or text])
             if kind=='InterfaceProperty' then o[name]=a
             else o[name]={type=function()return 'TSoftObjectPtrUserdata'end,actor=a} end
@@ -63,6 +65,7 @@ end
 local gp='/Script/SGameAI.MobGroup'
 property(gp,'Members','ArrayProperty');property(gp,'MobDomain','InterfaceProperty');property(gp,'MobDomainActor','SoftObjectProperty')
 property(spawnerPath,'Class','SoftClassProperty')
+property('/Script/SGameAI.SGameAIComponent','SpawnedAIScripts','ArrayProperty','ObjectProperty')
 local created,opens,events,logs={}, {},{},{}
 local sys=object('Kismet');function sys:GetPathName(a)return pathOf(a)end
 function sys:Conv_SoftClassReferenceToClass(soft)return soft.actor end
@@ -119,7 +122,9 @@ function gas:SendGameplayEventToActor(a,tag,payload)
 end
 local utils=object('Tags')
 function utils:AddLooseGameplayTag(a,tag)a.tags[tag.TagName:ToString()]=1 end
-function utils:RemoveLooseGameplayTag(a,tag)a.tags[tag.TagName:ToString()]=0 end
+function utils:RemoveLooseGameplayTag(a,tag)
+    local name=tag.TagName:ToString();a.tags[name]=math.max(0,(a.tags[name] or 0)-1)
+end
 local libs={['/Script/Engine.Default__KismetSystemLibrary']=sys,['/Script/SGameAI.Default__SGameAIFunctionLibrary']=ai,
     ['/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary']=gas,['/Script/SGameUtils.Default__AbilityUtils']=utils}
 local function lookup(p)return libs[p] or cls(p)end
@@ -137,8 +142,10 @@ local function fighter(path,position)
     local actor=instance(path,world)
     actor.hp=100;actor.tags={};actor.at=position
     actor.Controller=object('Controller',world);actor.Controller.Pawn=actor
-    actor.ai=object('AI',actor.Controller);actor.ai.Pawn=actor;actor.ai.BlackboardComponent=object('BB',actor.Controller)
+    actor.ai=instance('/Script/SGameAI.SGameAIComponent',actor.Controller);actor.ai.AIController=actor.Controller;actor.ai.Pawn=actor;actor.ai.BlackboardComponent=object('BB',actor.Controller)
     actor.ai.SpawnedAIScripts={}
+    if not props[path] then property(path,'SpawnerInterface','InterfaceProperty') end
+    function actor:GetAISpawnerInterface()return self.SpawnerInterface end
     function actor:GetAISpawner()return self.Spawner end;function actor:GetMobGroup()return self.MobGroup end
     function actor:GetController()return self.Controller end
     actor.AbilitySystemComponent=object('ASC',actor)
@@ -157,9 +164,10 @@ local function party(red,team,offset)
     local swordswoman='/PBZCombatAsset/ActorData/Mobs/034_EMei/BP_Monster_EMei_Sword_JianZhen.BP_Monster_EMei_Sword_JianZhen_C'
     local pairOrder=red=='puppet' and {puppet,swordswoman} or {swordswoman,puppet}
     local token={nativeFormation=true};local rows={}
-    for i=1,pair and 2 or jade and 3 or 7 do
+    local configured=type(red)=='string' and require('boss_entourage').nativeGroup(red)
+    for i=1,configured and #configured.members or pair and 2 or jade and 3 or 7 do
         local id=jade and maskOrder[i] or (i==1 and leader or child)
-        local path=pair and pairOrder[i] or (jade and masks or root)..id..'.'..id..'_C'
+        local path=configured and configured.members[i] or pair and pairOrder[i] or (jade and masks or root)..id..'.'..id..'_C'
         local actor=fighter(path,{X=offset+30*i,Y=10,Z=64})
         rows[i]={actor=actor,path=path,transform={Translation=actor.at},parent=i>1 and rows[1].actor or nil}
         list[#list+1]={actor=actor,class_path=path,team=team,formationGroup=token,formation=i==1}
@@ -168,7 +176,7 @@ local function party(red,team,offset)
     return token,rows
 end
 if arg[1]=='fixture' then
-    return {world=world,options=opts,assets=assets,manage=manage,actor=fighter,party=party,foes=foes,events=events,
+    return {world=world,options=opts,instance=instance,assets=assets,manage=manage,actor=fighter,party=party,foes=foes,events=events,
         intro=opens,created=created,logs=logs,setTime=function(v)t=v end,setWorld=function(w)worldNow=w end,tree=cls}
 end
 local a,blue=party(false,'blue',1000);local b,red=party(true,'red',3000)
@@ -198,7 +206,12 @@ for _,rows in ipairs({blue,red})do
     end
     assert(#receivers==1 and receivers[1]==lead)
 end
-for _,row in ipairs(blue)do assert(row.actor.tags['CharacterState.AbilityState.Troop.TroopMob']==1)end
+for _,row in ipairs(blue)do
+    local marker='CharacterState.AbilityState.Troop.TroopMob'
+    assert(row.actor.tags[marker]==1 and row.actor.Spawner.SpawnInfo.DefaultGameplayTags.GameplayTags[1].TagName:ToString()==marker)
+    assert(row.actor:GetAISpawnerInterface()==row.actor:GetAISpawner())
+end
+for _,row in ipairs(red)do assert(#row.actor.Spawner.SpawnInfo.DefaultGameplayTags.GameplayTags==0)end
 assert(main.ai.BlackboardComponent['AI.BlackboardKey.Vector.DomainCenter'].X==main.at.X)
 local fallen=blue[4].actor;fallen.hp=0;fallen.tags['CharacterState.AbilityState.Troop.ReadyForResurrection']=1
 assert(#main.Spawner:GetOtherAliveMembersInGroup()==5 and #main.MobGroup:GetMemberInterfaces()==7)
@@ -216,6 +229,13 @@ healing.bIsActive=true;manage:started(healing,'GA_HuaShan_Troop_Healing_C')
 assert(manage:supportingActor(blue[2].actor) and not manage:supportingActor(red[2].actor))
 assert(manage:localPlayerLookup(healing) and not U.valid(manage:localPlayerLookup(healing)))
 healing.bIsActive=false;assert(not manage:supportingActor(blue[2].actor))
+-- A native assignment can be running between strikes without a montage or support ability.
+local initChild=cls(root..'BehaviorTree/Troop/Init/BT_HuaShan_Troop_Init_01.BT_HuaShan_Troop_Init_01')
+blue[2].actor.Controller.tree=initChild
+assert(not manage:beforeAttack(blue[2].actor,aj),'ordinary arena orders cannot interrupt the dispatched white disciple')
+assert(manage:beforeAttack(red[2].actor,main),'another party remains free')
+blue[2].actor.Controller.tree=nil
+assert(manage:beforeAttack(blue[2].actor,aj),'release immediately when the assigned subtree ends')
 local alerts=0
 local death=instance(root..'Fixture.AIScript_HuaShan_Troop_Blue_Dead_C',main.ai);death.Pawn=main
 function death:OnGroupMemberDead(sp)assert(sp==fallen.Spawner);alerts=alerts+1 end
