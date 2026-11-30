@@ -1,6 +1,376 @@
 {
   "versions": [
     {
+      "version": "0.40.26",
+      "modBuild": "v0.40.26",
+      "date": "2026-11-30T11:14:17+08:00",
+      "size": 109692716,
+      "sha256": "19a4f904b1581b8ac5230bbd2ba0e717e78109570bb282e3e0cb325cdb3ded31",
+      "downloads": [
+        {
+          "id": "cn1",
+          "url": "https://ghfast.top/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.26/PhantomGladiator-0.40.26-win64.zip"
+        },
+        {
+          "id": "cn2",
+          "url": "https://gh-proxy.com/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.26/PhantomGladiator-0.40.26-win64.zip"
+        },
+        {
+          "id": "github",
+          "url": "https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.26/PhantomGladiator-0.40.26-win64.zip"
+        }
+      ],
+      "notes": {
+        "zh": [
+          "原版阵容、剑阵与随从脱困",
+          "新增内容",
+          "神医谢秋冬的卡片可选「单体」或「剧情祭阵」。默认单体。选择祭阵后重新召唤，会带出后街原版阵容的六名祭品和三名护卫。",
+          "火流星可以单独出场，也可以保留原版招援军的招式，召来两名双刀鬼差。默认保留援军，切换后重新召唤生效。",
+          "活铜人·拳可选「单只」或「三拳阵」。选择三拳阵，一次召齐三名拳铜人。",
+          "顶栏「检查更新」左侧新增「重要通知」，可以查看作者今后的更新与维护安排。",
+          "对战调整",
+          "七星剑阵大师兄和阿瑾开场前会核对同组弟子，追敌和跟随会给原版阵令与合击让路。两支同名队伍各管自己的弟子，无阵营召唤也会独立编队。",
+          "大师兄可消耗自身生命，复起同组倒地且未被处决的白衣弟子。两种起身动作都按该弟子自己的生命上限回血。弟子献血治疗主将的招式也会保留原版选中的队友。",
+          "同侧手动放置的三名拳铜人也可组成原版战斗组。每组各自接令，合击时机由原版 AI 选择。",
+          "剧情祭阵中的谢秋冬使用原版悬空动作吸取祭品生命，祭品耗尽后转入地面战斗。如果神医先倒下，存活祭品可继续战斗。",
+          "问题修复",
+          "小雪带队时使用各自的原版共享血池。召唤被动就绪后，可从七种候选里召出最多四名小怪。多只小雪同场时会核对已有队员和正在出生的小怪。",
+          "烈焰最后一舞中，拿到狮头的 NPC 在处决后仍锁着最后一只小舞狮、或短暂无目标时，会保留首跳木桩。首跳按动作移向可达的木桩，落点没有支撑时最多换方向重试两次。",
+          "两只火流星带援军同场时，分别使用各自的召援点和入场落点。清场时按所属火流星回收。",
+          "龙柱第五战魔渊在自定义杀气上限较高时，现在能正确执行卡片选定的「锁血后打死」。",
+          "修复召唤按钮下方一直显示「正在同步到游戏」。目录晚到或游戏未确认选择时，助手会重试当前角色、阵营和数量，持续失败可手动重试。重试选择不会额外出兵。",
+          "「不倒下」加锁暂时失败时会重试，并定期核对实际血线。关闭保护或存活单位离场时会归还原血线，包括不足 1 点的下限。战场区分别显示等待加锁和等待还原的单位。",
+          "修复双阶段沐小葵战中变身或脱战还原时可能消失。核对新形态的生命、杀气与目标后交接同一随从，旧形态晚退场时新形态仍可跟随和召回。",
+          "绝望剑意和红衣女剑客（剑阵版）的「配合阵容」开关现在可以保存。任选一方开启再召唤即带出另一名搭档，关闭再召唤则单独出场。",
+          "修复雷电枪骑（长鸿二阶段）在擂台上贴地冻结、挨打却不接战的一种情况。脚下可站立时，原版地面检查可以解除自己的冻结，满血也能恢复，受击动作照常播完。",
+          "开启「自动脱困传送」后，随从隔着墙、柱子或矮栏追敌、跟随时会先尝试绕路。持续没有进展且再次确认受阻时，只召回被卡住的那一名，并核对玩家一侧的落点。首领战可手动召回。"
+        ],
+        "en": [
+          "Story encounters, sword formations and companion rescue",
+          "What's new",
+          "Xie Qiudong’s card now offers Solo and Story Ritual. Solo is the default. Select the ritual and summon him again to bring the six offerings and three guards from the Backstreet encounter.",
+          "Fire Meteor can fight solo or use his native move to call two twin-blade wardens. Reinforcements are on by default. Changes apply to the next summon.",
+          "The bronze fist fighter can be summoned alone or as a trio from its card.",
+          "Open Important Notice beside Check for Updates to read the author’s plans for updates and maintenance.",
+          "Combat adjustments",
+          "The Seven Stars chief disciple and Jin check their own disciples before the opener. Pursuit and following give native formation and combo orders time to finish. Squads led by the same character stay separate, including no-team summons.",
+          "The chief disciple can spend his own health to raise eligible fallen white-robed disciples who have escaped execution. Both get-up moves heal the disciple based on that disciple’s maximum HP. Disciples giving blood to their leader also keep their native allied target.",
+          "Three bronze fist fighters placed individually on the same side can also form a native group. Each trio receives its own orders and the game AI chooses when to combine attacks.",
+          "In the story ritual, Xie Qiudong uses his native hover to drain the offerings and returns to ground combat once they are spent. Surviving offerings can fight on if he falls first.",
+          "Fixes",
+          "Each Xiaoxue squad now uses its own native shared-health pool. The summon passive can bring in up to four minions from seven variants and checks for living or pending summons when several squads are present.",
+          "In Flame’s Last Dance, the fighter who takes the lion head keeps the first pole while its target is still the defeated cub or temporarily empty. It jumps toward a reachable pole and can retry an unsupported landing from another direction up to twice.",
+          "Two Fire Meteors now use separate reinforcement and arrival points. Cleanup removes each set with its owner.",
+          "The fifth Dragon Pillar Moyuan now respects the option to defeat him at his health floor when his custom Sha-Chi maximum is high.",
+          "Fixed the summon dock spinning indefinitely. The assistant retries the selected fighter, side and count when the catalog arrives late or the game hasn't confirmed them. A manual retry is available if needed. Retrying the selection does not spawn extra fighters.",
+          "Undying retries temporary lock failures and periodically checks the effective HP floor. Disabling it or removing a living fighter restores the original floor, including fractional values. The battlefield lists pending locks and pending restorations separately.",
+          "Fixed dual-form Mu Xiaokui disappearing during a combat transformation or when returning to her first form. Her new form takes over after its health, Sha-Chi and target are checked, and remains available to follow or recall if the old form takes longer to leave.",
+          "Fixed the entourage switch on Sword of Despair and Red’s Sword Formation variant. Enable it and summon either fighter again to bring the other as a partner. Disable it for a solo summon.",
+          "Fixed a case where Chang Hong’s second form hovered just above the arena floor and stayed idle under attack. His native ground check can now release its freeze over walkable ground even at full health, while hit reactions finish normally.",
+          "With Automatic Rescue Teleport on, a companion blocked by a wall, pillar or low rail gets time to find a route. If it still makes no progress and the obstacle is confirmed again, only that companion is recalled to a checked landing spot on your side. Manual recall remains available during boss fights."
+        ]
+      },
+      "parts": {
+        "sources": [
+          {
+            "id": "fastly",
+            "url": "https://fastly.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.26/"
+          },
+          {
+            "id": "gcore",
+            "url": "https://gcore.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.26/"
+          },
+          {
+            "id": "testingcf",
+            "url": "https://testingcf.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.26/"
+          },
+          {
+            "id": "cdn",
+            "url": "https://cdn.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.26/"
+          },
+          {
+            "id": "ghfast",
+            "url": "https://ghfast.top/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.26/"
+          },
+          {
+            "id": "ghproxy",
+            "url": "https://gh-proxy.com/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.26/"
+          },
+          {
+            "id": "github",
+            "url": "https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.26/"
+          }
+        ],
+        "files": [
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.000",
+            "size": 2097152,
+            "sha256": "27cd167c272600f7cb7f7361e2ed0f15694e6a3fe423f56b7c400d24eca92df2"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.001",
+            "size": 2097152,
+            "sha256": "c73deec4b4fb45ba6d82365511a58fe6f01b24aaffcc10b118ee20c7ac7cb01d"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.002",
+            "size": 2097152,
+            "sha256": "019cf2363bb6cbfb7dd580f867fecd8626961a0e48e0a5c5bfe70c0799d11397"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.003",
+            "size": 2097152,
+            "sha256": "6a965ad3e73d88a600f7b72ee823c7e642710ab62d1daf8c74af91456bd62926"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.004",
+            "size": 2097152,
+            "sha256": "9be51d24081cbd1d922cf2be24360ae85f7b32d060306e36148f6b827dcd8053"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.005",
+            "size": 2097152,
+            "sha256": "f355bcdad63e0f4f9de90dd2798c465cd212dab7b7a0bb92342691b429dd0c71"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.006",
+            "size": 2097152,
+            "sha256": "b974d41a473ad2c0654525216f0e8069508849eff08581eb0af544f80d0e8039"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.007",
+            "size": 2097152,
+            "sha256": "3652f83d5d4a0fa61cd590f5e5df0127e461a3d9d38f4b73ddbd201cd01a5cae"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.008",
+            "size": 2097152,
+            "sha256": "4cbb590fc3c99de44d0eb5f57a821cd01b938b607ffaf638b5ae02bf8e916322"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.009",
+            "size": 2097152,
+            "sha256": "e0d0126edc2eb0c9aca1342207cadb71485dcabbe8a2d51ed55034582e1282a5"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.010",
+            "size": 2097152,
+            "sha256": "695ec58b15995d701f801555168708acbde99997d74b559658687564c18763a4"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.011",
+            "size": 2097152,
+            "sha256": "50eb470c5ec7ae273ed1cb0338e3decb1d4b0ca47141766c3f6e9fb093fb5bb5"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.012",
+            "size": 2097152,
+            "sha256": "0d8185bca0983cc8bd22201dec42bda10ececfa998500c97c3230870d28d7fbe"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.013",
+            "size": 2097152,
+            "sha256": "e498700578c437b9331e9f454d1563633004aa98cf76cb2ff5438bd3ed0f932f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.014",
+            "size": 2097152,
+            "sha256": "713a264787c3df7212d5cc851cdda2a68c2f3779177d218db7af9b15db8af6f6"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.015",
+            "size": 2097152,
+            "sha256": "9358ca8f1818d1b00c92038d11ab6166a54e49608177ffcf89beb351a0ff5d3e"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.016",
+            "size": 2097152,
+            "sha256": "210f4c53f5f80064a4450e243cee04464ba15712164b9f76d1b4e61fc3a55781"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.017",
+            "size": 2097152,
+            "sha256": "5ad9021a4272cf5c953216825a82f4e84f39708a6a5a1752a20601c78b68d517"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.018",
+            "size": 2097152,
+            "sha256": "7667f1460a68d4f73485226ebb93beadd61b89229f28ef6f4df4a3e21dd16113"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.019",
+            "size": 2097152,
+            "sha256": "d073c6f145664edc1993861079ca84d972ae57d7f745d8dad738d8e9baf0a041"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.020",
+            "size": 2097152,
+            "sha256": "d7c90fd8b6903b0c3fed2d800dbb918cade2e2cbb25134283c1eaab6670194c9"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.021",
+            "size": 2097152,
+            "sha256": "fe239490a74cd0ec9bac15969e29851cb46701d0a7f397ec353e8c661176645f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.022",
+            "size": 2097152,
+            "sha256": "40dee9e0551e0259e04550eb7156f28ac6bedb80523f23befe9a0134a3643f45"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.023",
+            "size": 2097152,
+            "sha256": "63b2693cf0fb3f18fc9ec1628278c2df5f5b041ec162432306b4854ef2f08150"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.024",
+            "size": 2097152,
+            "sha256": "739c0105fb4d84bde1213d2729d200afaa91f5192cca2cb0ea700c5fe22f56ed"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.025",
+            "size": 2097152,
+            "sha256": "0a9a5116da7500b47d075966d6c90d0b666550de6bb0aa4f1713220fd40ee081"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.026",
+            "size": 2097152,
+            "sha256": "96051b3ec01e4b3e645a4d0f1ddf7c408c2bc389dff9517962ca5627bec22606"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.027",
+            "size": 2097152,
+            "sha256": "a425b132b312fcb6d2f9f7a5703185abdd7dde0c2e0fbace649f9391c031f35e"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.028",
+            "size": 2097152,
+            "sha256": "de617153ebffa517a2c841ba2d1921342aa96fec44b3c221c38b0810b2f15fef"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.029",
+            "size": 2097152,
+            "sha256": "bd75e2646f7482026de87288593fd0a5c9ef3bae5a1903a755fa053012410836"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.030",
+            "size": 2097152,
+            "sha256": "5142edc2294dc5cb8fec2cd6c091b53c4b1eac26ac31aa93ab8232f0300e54c6"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.031",
+            "size": 2097152,
+            "sha256": "bc902c59e2049bd25102622f335921bc7c872918d9b0ebbab2d5d496cbb71679"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.032",
+            "size": 2097152,
+            "sha256": "5e75a2b1aedac2fdfee9fea63f6b98f2fb12d869c728b913d8f31700c3f8e445"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.033",
+            "size": 2097152,
+            "sha256": "da5fc86c5de80a44c2f02b0d44040f5599e7ab95b796ef9a4a3b50942d2eb47a"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.034",
+            "size": 2097152,
+            "sha256": "0c2000654364a6360e4013941deefb88c5fdd456d9b838f206067e8039fc1faa"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.035",
+            "size": 2097152,
+            "sha256": "87d56c7a36e7c6af218b5ac15e646722e467c8017ab25c9a23a64a7f869882cc"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.036",
+            "size": 2097152,
+            "sha256": "cfa00b2b0bf9f96bcde97881bb7d330b660f9ab72c39f14deaefe44fd43bc710"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.037",
+            "size": 2097152,
+            "sha256": "c25f00af5f02d4a7a219d23f076db36c5ac568a61c61b27c0f8809a8c19dbd51"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.038",
+            "size": 2097152,
+            "sha256": "c8dc0a176c54ce49590567600e0afe0f43673b3d7912057d5fcdb649ae995928"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.039",
+            "size": 2097152,
+            "sha256": "af5be499448229bd2b7324006b9e7806f71a0d0c682865aeb1214d6db1179ac1"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.040",
+            "size": 2097152,
+            "sha256": "bfa8b7960976645d4e1440feb5ae05d9a21381ebcd39ccf7f46c2f1f2ca669ab"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.041",
+            "size": 2097152,
+            "sha256": "d4ff9ad57c644c9492614ff5ed51200848039c129d118b85717aea2cce925b65"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.042",
+            "size": 2097152,
+            "sha256": "fb8a6112cb0b719188e32f17eab5c5b777d4d246c517f5233f987841a8b66967"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.043",
+            "size": 2097152,
+            "sha256": "2f263c0b0258e7fd93a7ee6d05572e50b91697f6f3351c91bc73440a9e9d31fa"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.044",
+            "size": 2097152,
+            "sha256": "a39ca8af225f0738f2bfc6277419ef4e733a49402dfcaa4d7755991e2c98806b"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.045",
+            "size": 2097152,
+            "sha256": "c0c1d608c55420056a9615ef0fd3ec6684829e69a62069f041647825e6327b82"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.046",
+            "size": 2097152,
+            "sha256": "7333aee25b6a2b60a507c8813fa144f38a953b939e735e762bd583acf06fad3a"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.047",
+            "size": 2097152,
+            "sha256": "1941cacac4c515c3f1bc3f6827d63325821fd6d3ad1d424cf5e44139c99922c6"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.048",
+            "size": 2097152,
+            "sha256": "1948ef2394e3feb468002c808950f00769489c30d4bfa24bb36dafe8f7313c44"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.049",
+            "size": 2097152,
+            "sha256": "f53a260384ba37a15f819d60c10de6951427faa17741ac79d75208e144e8e258"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.050",
+            "size": 2097152,
+            "sha256": "4839ae60c275bee42d9993ecb480c8a5a871f51591f3377127fd4170564e094c"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.051",
+            "size": 2097152,
+            "sha256": "2b1945246753a00b21da7ecfa267fbc8e32aa3c2c4a9943cecefd7b2a9d5411f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.26-win64.zip.052",
+            "size": 640812,
+            "sha256": "360dedcd402a3c305cdc1a1b9309632c96e7059e94148b1d359021b690f2d6c0"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.40.25",
       "modBuild": "v0.40.25",
       "date": "2026-11-28T19:48:38+08:00",
@@ -755,7 +1125,7 @@
           "「观战」新增游戏内摄影面板，支持普通拍照和双人自拍。可环绕、推拉、调整高度、视场角、倾斜和景深，换姿势时保留机位。键鼠和 Xbox 手柄可控制构图，也可单独绑定开关拍照、显隐面板、换姿势、换随从与截图等操作。",
           "摄影的姿势与表情使用本作原生资源。已适配的主角或随从可以分别选姿势、表情、眼神及看向镜头，进摄影时看镜头默认关闭。增加自动对焦、三组独立补光、场景间接光、调色、泛光、色差、颗粒、暗角、模糊、主体显隐、五组预设、参考线、相框、署名和 HDR 截图请求。",
           "对战调整",
-          "七星剑阵大师兄和阿瑾开启「原班配合」后也可带队打地图敌人。各自调用原版起手，阿瑾的爆脸转化每次召唤最多成功一次。剑偶和剑阵版红衣女剑客可组成原版双人队，玉面郎君可与金面具、铁面具组成原版三人队。",
+          "七星剑阵大师兄和阿瑾开启「原班配合」后也可带队打地图敌人。各自调用原版起手，阿瑾的爆脸转化每次召唤最多成功一次。~~剑偶和剑阵版红衣女剑客可组成原版双人队~~，玉面郎君可与金面具、铁面具组成原版三人队。",
           "图鉴直接召唤的虚空会核对琵琶已切换并实际持握，等当前动作结束后再尝试取出。独立召唤的虚空、弦者攻击会使用确认的敌人，玉妖铁鬼也会在地图随从战记录共同目标。梦华自己召出的虚空沿用原版配置。对应反馈 #40。",
           "随从挑战地图上的原版烈焰时优先找同一组小狮子。完成最后一只的原版处决并拿到狮头后，可上桩和烈焰对射。荒行子链刃确认命中普通地图敌人后可按原版时机处决，保留锁血和不可处决保护。玉鼎抓技也会遵守相应地图首领的阶段锁。",
           "骑兵随从会把已确认的对手交给坐骑。碧海大师残躯、荡秽和武轩离开召唤点后，脱战时可核对新落点并更新各自的技能中心。",
@@ -778,7 +1148,7 @@
           "Open in-game Photography under Spectate for Free Photo and Duo Selfie. Orbit, move in or out, change height, field of view, roll and depth of field. Changing poses keeps the framing. Frame shots with keyboard and mouse or an Xbox controller, and bind separate shortcuts to start photo mode, show its panel, change pose or companion, and take a shot.",
           "Photography uses native game poses and expressions. Supported player and companion models can each choose poses, expressions, eye direction and whether to look at the lens. Look-at starts off. Autofocus, three independent lights, indirect lighting, color and lens effects, subject visibility, five preset slots, composition guides, frames, captions and HDR capture requests are available.",
           "Combat adjustments",
-          "The Chief Disciple of the Seven-Stars Formation and Grief-Stricken Jin can bring their original squads to fights against map enemies as companions. Both groups use their native opener, and Jin's opening transformation can succeed once per summon. The Sword of Despair can form his original pair with Red's Sword Formation variant. Jade-Face can bring his original trio with Gold Mask and Iron Mask.",
+          "The Chief Disciple of the Seven-Stars Formation and Grief-Stricken Jin can bring their original squads to fights against map enemies as companions. Both groups use their native opener, and Jin's opening transformation can succeed once per summon. ~~The Sword of Despair can form his original pair with Red's Sword Formation variant.~~ Jade-Face can bring his original trio with Gold Mask and Iron Mask.",
           "Inanis summoned from the bestiary equips her pipa and checks that it is in hand, retrying once her current action finishes. Independently summoned Inanis and The Chord pass a confirmed enemy to their native attack trees. Logs also record the shared target for Yao and Iron Ghost in companion fights on the map. The Inanis summoned by Meng Hua follows the original setup. Feedback #40.",
           "Companions challenging Flame on the map prioritize the cubs from that encounter. After completing the native execution on the final cub and taking its head, they can climb a pole and trade fire with Flame. Huangxing's chain blade can execute eligible map enemies on a confirmed hit at the native timing, respecting phase locks and execution immunity. Yuding's grabs also respect the corresponding map bosses' phase locks.",
           "Mounted companions pass a confirmed enemy to their mounts. Master Bi Hai, Dusk and Wu Xuan can update their own ability centers after leaving combat and verifying new ground away from their summon point.",
@@ -1828,7 +2198,7 @@
           "修复了关闭梦华的剧情联动后，重新召唤她并开战，双方有时仍站在原地不动的问题。",
           "修复了断魂山银发左殇在红蓝对战中放金色剑雨时，剑雨有时会落向旁观玩家的问题。剑雨现在会跟随左殇的对手。",
           "修复了最终战魔渊进入二阶段时战斗音乐可能中断的问题。使用原版音乐或让助手自动选曲时，都能接续二阶段曲目。",
-          "修复随从卡在战斗状态后站着不动的问题。卡住时重试追敌，目标消失后重新索敌或跟随玩家。",
+          "~~修复随从卡在战斗状态后站着不动的问题。~~卡住时重试追敌，目标消失后重新索敌或跟随玩家。",
           "普通随从活动时，助手优先检查直属召唤物，减少整图扫描。多条召唤记录给出冲突的阵营时，等归属明确后再接管。",
           "进入地图或手动刷新目录时，助手会分批读取图鉴、刷怪配置和单位等级。单项读取失败会重试，面板指令仍能响应。状态没有变化时也减少了重复写盘。",
           "自定义 AI 参数分批核对。已经通过游戏回调生效的数值不再反复查询，被游戏改回的数值会单独恢复。",
@@ -1847,7 +2217,7 @@
           "Fixed both sides sometimes standing idle at the start of a fight after Meng Hua was summoned with story assists disabled.",
           "Fixed golden sword rain from silver-haired Zuo Shang of Mount Soulrend sometimes landing on the spectating player during Blue vs Red battles. The rain now follows his opponent.",
           "Fixed battle music cutting out when final-battle Mo Yuan enters phase two. His second-phase theme now continues in both Native and Auto modes.",
-          "Fixed stalled companions. They retry pursuit, seek a new enemy or follow the player when a target is gone.",
+          "~~Fixed stalled companions.~~ They retry pursuit, seek a new enemy or follow the player when a target is gone.",
           "Companions check directly owned summons between map sweeps. Conflicting records must agree on the summon’s side before the assistant adopts it.",
           "The assistant loads the codex, spawns and unit levels in separate steps when entering a map or refreshing the catalog. Commands still work if a read fails, and unchanged status uses fewer disk writes.",
           "Custom AI settings are checked in batches. Values confirmed through the game callback skip redundant reads, and a changed value is repaired individually.",
