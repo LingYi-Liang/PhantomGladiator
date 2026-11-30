@@ -39,7 +39,7 @@ DEFAULT_RUNTIME = Path(r"C:\Program Files (x86)\Steam\steamapps\common\PBZ\platf
 ACTIONS = {"spawn", "queue_spawn", "set_summon_queue", "configure_summon_queue", "cancel_summon_queue", "set_unit_rule", "toggle_track", "track_pick", "track_next", "set_camera_track", "set_ai_params", "set_boss_combos", "set_offcombat_regen", "set_battle_music", "select_unit", "start", "stop", "clear_neutral", "recall_companions", "toggle_time_stop", "set_free_camera", "refresh_catalog", "configure_keys", "configure_unit_key", "toggle_spectator", "toggle_stat_match", "toggle_camera", "exit_camera", "cycle_team", "set_spawn_difficulty", "dismiss_companions", "set_fun_feature", "set_team_immortal", "set_clock_hud", "set_execution_camera", "set_companion_executions", "set_stat_mode", "set_companion_stats", "set_spawn_level", "repair_save"}
 # Teams a unit can be summoned to; companion units follow the player (companion.lua).
 TEAMS = ("blue", "red", "neutral", "companion")
-ACTIONS.update(('manage_companion','remove_arena_unit','summon_mu_companion','hun_body_probe','set_weather','eyes_player','eyes_npc','teleport','teleport_back','configure_teleport_key','set_companion_passage','set_companion_minion_executions'))
+ACTIONS.update(('manage_companion','remove_arena_unit','summon_mu_companion','hun_body_probe','set_weather','eyes_player','eyes_npc','teleport','teleport_back','configure_teleport_key','set_companion_grab_block','set_companion_passage','set_companion_minion_executions'))
 ACTIONS.update(('toggle_selfie', 'selfie_pose', 'selfie_shot', 'selfie_next', 'toggle_photo', 'photo_panel'))
 DIRECTOR_BINDING_NAMES = ("toggle_cinema", "cycle_battle_hud")
 ACTIONS.update((*DIRECTOR_BINDING_NAMES, "set_attack_flash", "set_execution_appearance"))
@@ -1034,11 +1034,19 @@ class Bridge:
             if not rows or len(rows[0]) != 4:
                 continue
             schema, session, mode, serial = rows[0]
-            if (schema, session, serial) != ("PGAR1", game["game_session"], revision) or mode not in ("edit", "view"):
+            if schema not in {"PGAR1","PGAR2"} or (session, serial) != (game["game_session"], revision) or mode not in ("edit", "view"):
                 continue
             units, seen = [], set()
             try:
                 for row in rows[1:]:
+                    detail = {}
+                    if schema == "PGAR2":
+                        if len(row) != 8:
+                            raise ValueError("incomplete lineup row")
+                        if row[6] not in {"root", "helper"} or row[7] not in {"-", "on", "off"}:
+                            raise ValueError("invalid arena lineup")
+                        detail = {"helper": row[6] == "helper", "formation": {"-": None, "on": True, "off": False}[row[7]]}
+                        row = row[:6]
                     ident, team, path, ordinal, state, hp = row
                     if (not re.fullmatch(r"A[1-9][0-9]{0,11}", ident) or ident in seen or team not in ("red", "blue")
                         or not path.startswith("/") or len(path) > 512 or not re.fullmatch(r"[1-9][0-9]{0,11}", ordinal)
@@ -1048,7 +1056,7 @@ class Bridge:
                     if hp is not None and (not math.isfinite(hp) or hp < 0):
                         raise ValueError("invalid arena roster HP")
                     seen.add(ident)
-                    units.append(dict(id=ident, team=team, path=path, ordinal=int(ordinal), state=state, hp=hp))
+                    units.append(dict(id=ident, team=team, path=path, ordinal=int(ordinal), state=state, hp=hp, **detail))
             except ValueError:
                 continue
             return dict(result, ready=True, editable=mode=="edit", revision=int(revision), units=units)
@@ -1109,6 +1117,11 @@ class Bridge:
                 raise ValidationError("count must be an integer from 1 to %d" % MAX_SPAWN_COUNT)
             if count > unit.get("max_count", MAX_SPAWN_COUNT):
                 raise ValidationError("该单位处于单只测试阶段，数量必须为 1")
+            if action == "spawn" and "formation" in request:
+                if type(request["formation"]) is not bool or team not in {"blue","red"} or (unit.get("internal_name") or unit_id.split(".")[-1].removesuffix("_C")) not in ENTOURAGE_UNITS:
+                    raise ValidationError("invalid formation override")
+                allowed.add("formation")
+                payload["formation"] = request["formation"]
             payload.update(unit_id=unit_id, team=team, count=count)
         elif action == 'remove_arena_unit':
             allowed.add('unit_id')
@@ -1345,7 +1358,7 @@ class Bridge:
             if self.game_status().get('values', {}).get('summon_queue_settings_schema') != '1':
                 raise ValidationError('请更新并重载支持接力的游戏内Mod')
             payload.update(mode=mode, interval_ms=interval, blue_slots=blue, red_slots=red)
-        elif action in ('set_clock_hud', 'set_execution_camera', 'set_execution_appearance', 'set_companion_executions', 'set_companion_passage', 'set_companion_minion_executions', 'set_summon_queue', 'set_offcombat_regen'):
+        elif action in ('set_clock_hud', 'set_execution_camera', 'set_execution_appearance', 'set_companion_executions', 'set_companion_grab_block','set_companion_passage', 'set_companion_minion_executions', 'set_summon_queue', 'set_offcombat_regen'):
             allowed.add('enabled')
             enabled = request.get('enabled')
             if type(enabled) is not bool:
@@ -1489,7 +1502,9 @@ class Bridge:
     def _wire(row):
         payload = json.loads(row["payload"])
         bindings = payload.get("bindings", {})
-        if payload['action']=='configure_unit_key':
+        if payload['action']=='spawn' and 'formation' in payload:
+            bindings={'spawn':'PARTY' if payload['formation'] else 'SOLO'}
+        elif payload['action']=='configure_unit_key':
             bindings={'spawn':'VK_'+str(payload['key_code']) if payload['key_code'] else 'UNBOUND',
                       'start':'MOD_'+str(payload['modifiers'])}
             if 'team' in payload:bindings['stop']='FIXED'
@@ -1509,7 +1524,7 @@ class Bridge:
             bindings={'spawn':str(payload['speed']),'start':str(payload['turn']),'stop':str(payload['smooth'])}
         elif payload['action'] == 'set_attack_flash':
             bindings={'spawn':payload['color'].upper(),'start':'ON' if payload['enabled'] else 'OFF'}
-        elif payload['action'] in ('set_team_immortal','set_clock_hud','set_execution_camera','set_execution_appearance','set_companion_executions','set_companion_passage','set_companion_minion_executions','set_summon_queue','set_offcombat_regen'):
+        elif payload['action'] in ('set_team_immortal','set_clock_hud','set_execution_camera','set_execution_appearance','set_companion_executions','set_companion_grab_block','set_companion_passage','set_companion_minion_executions','set_summon_queue','set_offcombat_regen'):
             bindings={'start':'ON' if payload['enabled'] else 'OFF'}
         elif payload['action']=='configure_summon_queue':
             bindings={'spawn':payload['mode'],'start':str(payload['interval_ms']),'stop':str(payload['blue_slots']),'refresh_catalog':str(payload['red_slots'])}
@@ -2179,7 +2194,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 

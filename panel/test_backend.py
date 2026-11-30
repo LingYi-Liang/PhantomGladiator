@@ -601,6 +601,18 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises(backend.ValidationError):
                 self.bridge.enqueue(request)
 
+    def test_spawn_with_one_off_formation(self):
+        unit = "/Game/BP_Monster_HuaShan_Blue.BP_Monster_HuaShan_Blue_C"
+        # Stub only the catalog lookup. Exercise real payload validation and serialized game wire.
+        with unittest.mock.patch.object(self.bridge, "_command_unit", return_value={"spawnable": True, "max_count": 10}):
+            for value, token in ((True, "PARTY"), (False, "SOLO")):
+                row = self.bridge.enqueue({"action":"spawn","team":"red","unit_id":unit,"count":1,"formation":value})
+                wire = self.bridge._wire({"id":row["id"],"payload":json.dumps(row["payload"])})
+                self.assertEqual(wire.split("\t")[1:6], ["spawn",unit,"red","1",token])
+            for bad in ({"formation":"on"}, {"team":"companion","formation":True}, {"unit_id":UNIT,"formation":True}):
+                with self.assertRaises(backend.ValidationError):
+                    self.bridge.enqueue({"action":"spawn","unit_id":unit,"team":"blue",**bad})
+
     def test_story_and_reinforcement_cards_roundtrip(self):
         app = Path(__file__).with_name("prototype").joinpath("app.js").read_text(encoding="utf-8")
         card_list = re.search(r"const ENTOURAGE_UNITS = new Set\((\[[^\]]+\])\)", app)
@@ -652,6 +664,14 @@ class BridgeTests(unittest.TestCase):
         for bad in ({"action": "set_companion_minion_executions"}, {"action": "set_companion_minion_executions", "enabled": "ON"}):
             with self.subTest(request=bad), self.assertRaises(backend.ValidationError):
                 self.bridge.enqueue(bad)
+
+    def test_companion_grab_block_roundtrip(self):
+        for value, expected in ((True, "ON"), (False, "OFF")):
+            cmd = self.bridge.enqueue({"action": "set_companion_grab_block", "enabled": value})
+            wire = self.bridge._wire({"id": cmd["id"], "payload": json.dumps(cmd["payload"])})
+            self.assertEqual(wire.split("\t")[1:7], ["set_companion_grab_block", "", "blue", "1", "", expected])
+        with self.assertRaises(backend.ValidationError):
+            self.bridge.enqueue({"action": "set_companion_grab_block", "enabled": "ON"})
 
     def test_companion_passage_travels_in_the_start_key_column(self):
         for enabled, token in ((True, "ON"), (False, "OFF")):

@@ -8,7 +8,7 @@ const section = (start, end) => {
   assert(a >= 0 && b > a);
   return app.slice(a, b);
 };
-const context = {
+const context = {cmText:(zh,en)=>zh,
   t: (key, params) => i18n.t(key, params), teamName: team => i18n.t("team." + team), fmtClock: String,
   locale: () => "en-US", fmtNum: String, avatarArt: () => "", artClass: () => "", esc: value => String(value ?? "").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
   byId: new Map([["BP_Boss_Blue", { name: "生死对照" }]]),

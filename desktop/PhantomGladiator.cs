@@ -101,6 +101,7 @@ namespace PhantomGladiator
     sealed class Settings
     {
         public string GamePath = "";
+        public Point? OverlayLocation;
         static string File_ { get { return Paths.In("settings.json"); } }
 
         public static Settings Load()
@@ -110,6 +111,9 @@ namespace PhantomGladiator
             {
                 var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(File_, Encoding.UTF8));
                 object v;
+                object x,y;
+                if(json.TryGetValue("overlayX",out x) && x is int && json.TryGetValue("overlayY",out y) && y is int)
+                    s.OverlayLocation=new Point((int)x,(int)y);
                 if (json.TryGetValue("gamePath", out v) && v is string) s.GamePath = (string)v;
             }
             catch (Exception) { }
@@ -120,7 +124,9 @@ namespace PhantomGladiator
         {
             Directory.CreateDirectory(Paths.Data);
             var tmp = File_ + ".tmp";
-            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "gamePath", GamePath } }), new UTF8Encoding(false));
+            var values=new Dictionary<string,object>{{"gamePath",GamePath}};
+            if(OverlayLocation.HasValue){values["overlayX"]=OverlayLocation.Value.X;values["overlayY"]=OverlayLocation.Value.Y;}
+            File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(values), new UTF8Encoding(false));
             if (File.Exists(File_)) File.Replace(tmp, File_, null); else File.Move(tmp, File_);
         }
     }
@@ -1491,6 +1497,122 @@ namespace PhantomGladiator
     }
 
     // ---------- Window ----------
+    static class DesktopSkin
+    {
+        static string FilePath { get { return Paths.In("assistant-background.jpg"); } }
+        public static string Load()
+        {
+            return File.Exists(FilePath) ? "data:image/jpeg;base64," + Convert.ToBase64String(File.ReadAllBytes(FilePath)) : "";
+        }
+        public static void Clear() { File.Delete(FilePath); }
+        public static string Pick(Form owner, bool english)
+        {
+            using (var dlg = new OpenFileDialog {Title=english ? "Choose a background" : "选择背景图片",
+                Filter="PNG / JPEG / BMP|*.png;*.jpg;*.jpeg;*.bmp", CheckFileExists=true})
+            {
+                if (dlg.ShowDialog(owner)!=DialogResult.OK) return null;
+                return Import(dlg.FileName, english);
+            }
+        }
+
+        internal static string Import(string source, bool english)
+        {
+            string temp=FilePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try
+            {
+                using (var input=File.OpenRead(source))
+                {
+                    if (input.Length>20*1024*1024) throw new IOException(english ? "Choose an image under 20 MB." : "请选择 20 MB 以内的图片。");
+                    using (var image=Image.FromStream(input,true,false))
+                    {
+                        if ((long)image.Width*image.Height>40000000) throw new IOException(english ? "Image exceeds 40 megapixels." : "图片超过 4000 万像素。");
+                        if (image.PropertyIdList.Contains(0x112))
+                        {
+                            byte[] tag=image.GetPropertyItem(0x112).Value;
+                            if(tag.Length>=2)
+                            {
+                                var rotations=new[]{RotateFlipType.RotateNoneFlipNone,RotateFlipType.RotateNoneFlipX,
+                                    RotateFlipType.Rotate180FlipNone,RotateFlipType.Rotate180FlipX,RotateFlipType.Rotate90FlipX,
+                                    RotateFlipType.Rotate90FlipNone,RotateFlipType.Rotate270FlipX,RotateFlipType.Rotate270FlipNone};
+                                int index=BitConverter.ToUInt16(tag,0)-1;
+                                if(index>=0 && index<rotations.Length)image.RotateFlip(rotations[index]);
+                            }
+                        }
+                        double scale=Math.Min(1.0,2048.0/Math.Max(image.Width,image.Height));
+                        using (var bmp=new Bitmap(Math.Max(1,(int)(image.Width*scale)),Math.Max(1,(int)(image.Height*scale))))
+                        {
+                            using(var g=Graphics.FromImage(bmp))
+                            {
+                                g.Clear(Color.White);
+                                g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                                g.DrawImage(image,new Rectangle(0,0,bmp.Width,bmp.Height));
+                            }
+                            Directory.CreateDirectory(Paths.Data);
+                            bmp.Save(temp,System.Drawing.Imaging.ImageFormat.Jpeg);
+                        }
+                    }
+                }
+                if(File.Exists(FilePath)) File.Replace(temp,FilePath,null); else File.Move(temp,FilePath);
+                return Load();
+            }
+            finally { if(File.Exists(temp)) File.Delete(temp); }
+        }
+    }
+
+    // A shaped native window: gaps have no HWND hit area, including over another process.
+    sealed class QuickOverlay : Form
+    {
+        readonly Label status=new Label();
+        readonly Dictionary<string,Button> buttons=new Dictionary<string,Button>();
+        readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer {Interval=650};
+        readonly Func<Task<Dictionary<string,object>>> snapshot;
+        bool reading;
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp);
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams { get { var p=base.CreateParams;p.ExStyle|=0x08000000;return p; } }
+        public QuickOverlay(bool en, Func<Task<Dictionary<string,object>>> snapshot, Action<string> press)
+        {
+            this.snapshot=snapshot;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
+            StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
+            status.SetBounds(0,0,214,48);status.BackColor=Color.FromArgb(42,40,37);status.ForeColor=Color.White;
+            status.Padding=new Padding(8,0,6,0);status.TextAlign=ContentAlignment.MiddleLeft;status.AutoEllipsis=true;
+            status.Text=en?"Connecting…":"读取战场中…";status.Cursor=Cursors.SizeAll;
+            status.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(Handle,0xA1,(IntPtr)2,IntPtr.Zero);}};
+            Controls.Add(status);
+            string[] keys={"summon","start","recall","stop","return"};
+            string[] labels=en?new[]{"Summon","Fight","Recall","Clear","Full app"}:new[]{"召唤","开战","召回","清场","返回助手"};
+            int x=status.Right+6;
+            for(int i=0;i<keys.Length;i++)
+            {
+                string key=keys[i];var button=new Button {Text=labels[i],FlatStyle=FlatStyle.Flat,TabStop=false,
+                    BackColor=key=="return"?Color.FromArgb(129,46,37):Color.FromArgb(56,54,51),ForeColor=Color.White,
+                    Enabled=key=="return"};
+                button.FlatAppearance.BorderSize=0;button.SetBounds(x,6,key=="stop"?(en?108:84):(en?72:64),36);
+                button.Click+=(s,e)=>{if(key=="return")Close();else press(key);};
+                Controls.Add(button);buttons.Add(key,button);x=button.Right+6;
+            }
+            ClientSize=new Size(x-6,48);
+            var mask=new Region();mask.MakeEmpty();foreach(Control c in Controls)mask.Union(c.Bounds);Region=mask;
+            timer.Tick+=async(s,e)=>await RefreshState();Shown+=async(s,e)=>{timer.Start();await RefreshState();};
+        }
+        async Task RefreshState()
+        {
+            if(reading || IsDisposed)return;reading=true;
+            try
+            {
+                var data=await snapshot();if(IsDisposed)return;
+                object value;status.Text=data!=null && data.TryGetValue("text",out value)?Convert.ToString(value):"…";
+                if(data!=null && data.TryGetValue("stopLabel",out value))buttons["stop"].Text=Convert.ToString(value);
+                foreach(var pair in buttons) if(pair.Key!="return")
+                    pair.Value.Enabled=data!=null && data.TryGetValue(pair.Key,out value) && true.Equals(value);
+            }
+            catch { if(!IsDisposed)foreach(var p in buttons)if(p.Key!="return")p.Value.Enabled=false; }
+            finally {reading=false;}
+        }
+        protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
+    }
+
     sealed class MainForm : Form
     {
         readonly WebView2 web = new WebView2();
@@ -1508,6 +1630,33 @@ namespace PhantomGladiator
         GameInfo game;
         bool gameRunning, gameFilesBusy;
         string lang = "zh";
+        QuickOverlay overlay;
+        bool shuttingDown;
+        void ShowOverlay(bool english)
+        {
+            if(overlay!=null)return;
+            var screen=Screen.FromControl(this).WorkingArea;
+            var hud=new QuickOverlay(english,async ()=>{
+                string state=await web.CoreWebView2.ExecuteScriptAsync("window.PGHud && PGHud.state()");
+                return json.Deserialize<Dictionary<string,object>>(state);
+            },async action=>{
+                try {
+                    if(action=="stop" && overlay!=null)overlay.Close();
+                    await web.CoreWebView2.ExecuteScriptAsync("window.PGHud && PGHud.press("+json.Serialize(action)+")");
+                } catch(Exception ex){Debug.WriteLine(ex.Message);}
+            });
+            overlay=hud;hud.Location=new Point(screen.Left+Math.Max(0,(screen.Width-hud.Width)/2),screen.Top+16);
+            if(settings.OverlayLocation.HasValue){
+                var pos=settings.OverlayLocation.Value;
+                var area=Screen.FromPoint(pos).WorkingArea;
+                hud.Location=new Point(Math.Max(area.Left,Math.Min(pos.X,area.Right-hud.Width)),
+                    Math.Max(area.Top,Math.Min(pos.Y,area.Bottom-hud.Height)));
+            }
+            hud.Move += (s,e)=>settings.OverlayLocation=hud.Location;
+            hud.FormClosing += (s,e)=>{settings.OverlayLocation=hud.Location;try{settings.Save();}catch(IOException ex){Debug.WriteLine(ex.Message);}};
+            hud.FormClosed+=(s,e)=>{overlay=null;if(!shuttingDown){Show();Activate();Post(new Dictionary<string,object>{{"event","overlayClosed"}});}};
+            hud.Show();Hide();
+        }
 
         public MainForm()
         {
@@ -1634,6 +1783,8 @@ namespace PhantomGladiator
             try { m = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson); } catch (Exception) { return; }
             var id = m.ContainsKey("id") ? m["id"] : 0;
             var method = m.ContainsKey("method") ? m["method"] as string : "";
+            if ((method=="loadSkin" || method=="pickSkin" || method=="clearSkin" || method=="showOverlay") &&
+                !e.Source.StartsWith("http://127.0.0.1:"+backend.Port+"/",StringComparison.OrdinalIgnoreCase)) return;
             var p = m.ContainsKey("params") ? m["params"] as Dictionary<string, object> : null;
             if (p == null) p = new Dictionary<string, object>();
             try
@@ -1683,6 +1834,10 @@ namespace PhantomGladiator
         {
             switch (method)
             {
+                case "loadSkin": return DesktopSkin.Load();
+                case "pickSkin": return DesktopSkin.Pick(this,p.ContainsKey("lang") && Convert.ToString(p["lang"]).StartsWith("en"));
+                case "clearSkin": DesktopSkin.Clear();return "";
+                case "showOverlay": ShowOverlay(p.ContainsKey("lang") && Convert.ToString(p["lang"]).StartsWith("en"));return true;
                 case "retry":
                     await StartBackend();
                     return null;
@@ -1898,6 +2053,7 @@ namespace PhantomGladiator
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            shuttingDown=true;if(overlay!=null)overlay.Close();
             gameTimer.Stop();
             backend.Dispose();
             base.OnFormClosing(e);

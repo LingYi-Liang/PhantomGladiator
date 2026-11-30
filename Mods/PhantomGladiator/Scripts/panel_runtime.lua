@@ -139,7 +139,9 @@ function Runtime.new(options)
         spawn=function(command)
             local why=readyError(); if why then return {ok=false,message=why,spawned_count=0} end
             if self.summonQueue.enabled then return {ok=false,message='排队模式已开启，请重新提交召唤',spawned_count=0} end
-            return self:summon(command.unit_id,command.team,command.count)
+            local formation
+            if command.key_spawn=='PARTY' then formation=true elseif command.key_spawn=='SOLO' then formation=false end
+            return self:summon(command.unit_id,command.team,command.count,nil,formation)
         end,
         queue_spawn=function(command)
             self.summonQueue:sync(options.session and options.session:status())
@@ -339,6 +341,11 @@ function Runtime.new(options)
         end,
         -- ON or OFF in key_start (companion_executions.lua).
         -- 玩家可以穿过随从 (companion_passage.lua): ON or OFF in the key_start column.
+        set_companion_grab_block=function(command)
+            local block=options.support and options.support.companionGrabBlock
+            if block then return block:set(command.key_start) end
+            return {ok=false,message='随从投技设置未加载',spawned_count=0}
+        end,
         set_companion_passage=function(command)
             local module=options.support and options.support.companionPassage
             if not module then return {ok=false,message='穿过随从模块未加载',spawned_count=0} end
@@ -630,6 +637,10 @@ function Runtime.new(options)
         out.execution_camera=executionCamera.on==true
         out.execution_camera_state=executionCamera.state or 'off'
         out.execution_camera_failures=executionCamera.failures or 0
+        if options.support and options.support.companionGrabBlock then
+            out.companion_grab_block_supported=true
+            out.companion_grab_block=options.support.companionGrabBlock.on
+        end
         if options.support and options.support.companionPassage then
             out.companion_passage_supported=true
             out.companion_passage=options.support.companionPassage:status().on==true
@@ -922,14 +933,14 @@ function Runtime:enqueueUnit(queue,path,team,count,epoch)
     return queue:enqueue(path,team,count,epoch)
 end
 
-function Runtime:summon(path,team,count,profile)
+function Runtime:summon(path,team,count,profile,formation)
     local arena=self.options.arena
     local selected,defaultTeam,defaultCount
     if (not path or not team or not count) and arena.selection then selected,defaultTeam,defaultCount=arena:selection() end
     local result
     if (path or selected)==require('hun_body').path then
         result=self:requestHun(team or defaultTeam,count or defaultCount,nil,nil,profile)
-    else result=arena:spawn(path,team,count) end
+    else result=arena:spawn(path,team,count,nil,nil,formation) end
     self.nextSummonAt=os.clock()+0.25
     return result
 end

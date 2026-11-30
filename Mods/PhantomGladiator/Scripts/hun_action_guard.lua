@@ -59,6 +59,7 @@ local function text(v)
 end
 
 function Guard.new(o)
+    local recoveryKey=o.recoveryKey or RECOVERY
     local self={alive=true,kept=0,granted=0,gated=0}
     local bodies,byController,open,restoring={},{},{},{}
     local shared=o.shared or ModRef
@@ -161,14 +162,14 @@ function Guard.new(o)
         if #rows>0 and shared then
             local data=table.concat(rows,'\n')
             local ok,verified=pcall(function()
-                shared:SetSharedVariable(RECOVERY,data)
-                return shared:GetSharedVariable(RECOVERY)==data
+                shared:SetSharedVariable(recoveryKey,data)
+                return shared:GetSharedVariable(recoveryKey)==data
             end)
             say('跨重载状态登记='..#rows..' 读回='..tostring(ok and verified==true))
         end
     end
     if shared then
-        local ok,saved=pcall(function()return shared:GetSharedVariable(RECOVERY)end)
+        local ok,saved=pcall(function()return shared:GetSharedVariable(recoveryKey)end)
         if ok and type(saved)=='string' and #saved>0 and #saved<=MAX_RECOVERY then
             for row in saved:gmatch('[^\n]+')do
                 -- A prior beta saved the same record without a pending mark field.
@@ -185,7 +186,7 @@ function Guard.new(o)
                     restoring[restoreKey(item)]=item
                 end
             end
-            pcall(function()shared:SetSharedVariable(RECOVERY,'')end)
+            pcall(function()shared:SetSharedVariable(recoveryKey,'')end)
         end
     end
     local function restoreValue(item,currentWorld)
@@ -203,7 +204,13 @@ function Guard.new(o)
             item.misses=nil
             object=found
         end
-        if U.key(object)~=item.key then return true end
+        local key=U.key(object)
+        if not key then
+            if U.valid(object) then return false end
+            item.object=nil -- Retry by full name; a destroyed wrapper alone does not identify its replacement.
+            return false
+        end
+        if key~=item.key then return true end
         if item.name then
             local name=fullName(object)
             if not name then return false end
@@ -270,28 +277,32 @@ function Guard.new(o)
         local world=worldKey()
         for _,item in ipairs(gate.list)do restore(item,world) end
     end
-    local function closeGate(r,b)
+    local function closeGate(r,b,selectAbility)
         local now=o.now and o.now()
         if not finite(now) or now<0 or not o.current(r) then return end
-        local own,list=granted(r),{}
+        local own,list=not selectAbility and granted(r) or {},b.gate and b.gate.list or {}
+        local held={}
+        for _,item in ipairs(list)do held[item.key]=true end
         local owner=ownerOf(r.actor)
         local items=U.array(U.struct(U.field(U.field(r.actor,'AbilitySystemComponent'),'ActivatableAbilities'),'Items'))
         for _,spec in ipairs(items or {})do
-            local class=U.className(U.struct(spec,'Ability'))
-            if class and NATIVE[class] and not own[class] then
+            local class=not selectAbility and U.className(U.struct(spec,'Ability'))
+            if (selectAbility and (U.struct(spec,'ActiveCount') or 0)==0 and selectAbility(U.struct(spec,'Ability'))) or
+                (not selectAbility and class and NATIVE[class] and not own[class]) then
                 for _,field in ipairs({'NonReplicatedInstances','ReplicatedInstances'})do
                     for _,instance in ipairs(U.array(U.struct(spec,field)) or {})do
                         local ok,avatar=call(instance,'GetAvatarActorFromActorInfo')
                         local value,mark=cooldownOf(instance)
                         local key=U.key(instance)
-                        if ok and owner.key and U.key(avatar)==owner.key and value and key and not restoring['cooldown:'..key] then
-                            local legacy=near(value,LEGACY_COOLDOWN)
+                        if ok and owner.key and U.key(avatar)==owner.key and value and key and not held[key] and not restoring['cooldown:'..key] then
+                            local legacy=not selectAbility and near(value,LEGACY_COOLDOWN)
                             if legacy then value,mark=NO_COOLDOWN,NO_MARK end
                             local item={object=instance,key=key,value=value,mark=mark,written=now,legacy=legacy}
                             receipt('cooldown',item,owner)
                             if setMark(instance,now) and setDuration(instance,GATE_SECONDS) then
                                 item.legacy=nil
                                 list[#list+1]=item
+                                held[key]=true
                             else restore(item,owner.world) end
                         end
                     end
@@ -299,11 +310,11 @@ function Guard.new(o)
             end
         end
         if #list==0 then return end
-        b.gate={list=list,renewAt=now+RENEW_SECONDS}
+        b.gate=b.gate or {list=list,renewAt=now+RENEW_SECONDS}
         self.gated=self.gated+1
         if not self.gateLogged then
             self.gateLogged=true
-            say('出招期间原版连招暂不可用 实例='..tostring(r.name)..' 技能数='..#list..'（本次加载第一次）')
+            say((selectAbility and '随从投技冷却读回' or '出招期间原版连招暂不可用')..' 实例='..tostring(r.name)..' 技能数='..#list..'（本次加载第一次）')
         end
     end
     local function renewGate(b)
@@ -323,6 +334,12 @@ function Guard.new(o)
                 end
             end
         end
+    end
+    function self:gateSelected(r,choose,scan)
+        local b=bodies[r]
+        if not b then b={};bodies[r]=b end
+        if b.gate then renewGate(b) end
+        if scan then closeGate(r,b,choose) end
     end
     local function hold(r,b,held)
         if r.dead or not o.current(r) then return end

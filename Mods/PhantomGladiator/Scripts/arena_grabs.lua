@@ -202,7 +202,7 @@ function Grabs.new(options)
         end
         -- A team unit can also hit a companion outside a started fight. Native hostility and target tags still apply.
         if (battleActive and blue and red) or liveCompanion then add(arena) end
-        add(companions)
+        if not (options.companionGrabsBlocked and options.companionGrabsBlocked()) then add(companions) end
         -- The events are shared by every unit of a family, so a held family stays out whoever else brought it.
         for root in pairs(privateFamilies)do families[root]=nil end
         local heldNames={}

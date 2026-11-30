@@ -98,6 +98,7 @@ const MockRuntime = (() => {
     clockHud: { supported: true, on: savedClockHud, state: savedClockHud ? "waiting" : "off" },  // off | waiting | shown | failed
     executionCamera: { supported: true, on: savedExecCam, state: savedExecCam ? "waiting" : "off" },  // off | waiting | running
     companionExec: { supported: true, on: savedCompanionExec },
+    companionGrabBlock: { supported:true, on:false },
     companionPass: { supported: true, on: true },
     companionMinionExec: { supported: true, on: false },
     offCombatRegen: { supported: true, on: false, state: "off", failures: 0 },
@@ -403,6 +404,7 @@ const MockRuntime = (() => {
         s.executionCamera = { supported: true, on: p.enabled, state: p.enabled ? "waiting" : "off" };
         try { localStorage.setItem(EXEC_CAM_KEY, String(p.enabled)); } catch { /* ignore */ }
         return;
+      case "set_companion_grab_block": s.companionGrabBlock={supported:true,on:p.enabled};return;
       case "set_companion_passage": s.companionPass = { supported: true, on: p.enabled }; return;
       case "set_companion_minion_executions": s.companionMinionExec = { supported: true, on: p.enabled }; return;
       case "set_companion_executions":

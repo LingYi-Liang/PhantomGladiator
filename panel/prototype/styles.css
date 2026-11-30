@@ -147,6 +147,11 @@ a { color: inherit; }
 .scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
 .scroll::-webkit-scrollbar-thumb:hover { background-color: var(--text-3); }
 
+/* Local wallpaper is composited under the existing light/dark surfaces. */
+.has-wallpaper .app { background: linear-gradient(color-mix(in srgb,var(--bg) 32%,transparent),color-mix(in srgb,var(--bg) 32%,transparent)), var(--desktop-wallpaper) center / cover no-repeat; }
+.has-wallpaper .card, .has-wallpaper .catalog-col, .has-wallpaper .topbar, .has-wallpaper .rail { background-color: color-mix(in srgb,var(--surface) 84%,transparent); }
+.has-wallpaper .stack { background-color: transparent; }
+.skin-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:16px; }
 /* ---------- App shell ---------- */
 .app {
   display: grid;

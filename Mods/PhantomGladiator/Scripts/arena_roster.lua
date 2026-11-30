@@ -20,10 +20,15 @@ function Roster.new(options)
             if type(unit.path)=='string' and not unit.path:find('%c') then
                 local hp=unit.hp
                 local display=(type(hp)=='number' and hp>=0 and hp<math.huge) and string.format('%.0f',hp) or ''
-                lines[#lines+1]=table.concat({unit.id,unit.team,unit.path,unit.ordinal,unit.state,display},'\t')
+                local fields={unit.id,unit.team,unit.path,unit.ordinal,unit.state,display}
+                if unit.helper~=nil then
+                    fields[7]=unit.helper and 'helper' or 'root'
+                    fields[8]=unit.formation==nil and '-' or unit.formation and 'on' or 'off'
+                end
+                lines[#lines+1]=table.concat(fields,'\t')
             end
         end
-        local header=table.concat({'PGAR1',session,editable and 'edit' or 'view'},'\t')
+        local header=table.concat({units[1] and units[1].helper~=nil and 'PGAR2' or 'PGAR1',session,editable and 'edit' or 'view'},'\t')
         local rows=table.concat(lines,'\n')
         local body=header..'\n'..rows
         if body==lastBody then return end

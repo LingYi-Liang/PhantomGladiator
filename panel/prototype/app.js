@@ -1011,7 +1011,7 @@
         num("distance",cmText("跟随距离（米）","Follow distance (m)"),2,25)+
         input("unstuck",cmText("自动脱困传送","Automatic rescue teleport"),[["1","开启","On"],["0","关闭","Off"]])+
         input("targetable",cmText("敌人可以选中这名随从","Enemies can target this companion"),[["1","按游戏规则","Game rules"],["2","无阵营召唤敌人优先选中","Preferred by summoned no-team enemies"],["0","阻止新仇恨","Prevent new aggro"]]);
-      if (global) body+='<div id="cm-global-combat">'+companionSquadRow()+companionPassRow()+companionExecRow()+companionMinionExecRow()+'</div>';
+      if (global) body+='<div id="cm-global-combat">'+companionSquadRow()+companionPassRow()+companionGrabRow()+companionExecRow()+companionMinionExecRow()+'</div>';
       if (unit) body+='<div class="solo-actions">'+cmButton("wait",cmText("原地待命","Hold position"),available)+cmButton("follow",cmText("恢复跟随","Resume following"),available)+cmButton("recall",cmText("召回这名随从","Recall this companion"),available)+
         (unit.phase!=="0"?cmButton("pose",cmText("播放 / 取消合影动作","Play / cancel photo pose"),available):"")+'</div>';
     } else if (cm.tab==="recovery") {
@@ -1103,7 +1103,7 @@
     restoreTyping();
     if (dlg?.kind==="companion-manager" && cm) {
       cmPoll();
-      for (const [id,html] of [["cm-global-combat",()=>companionSquadRow()+companionPassRow()+companionExecRow()+companionMinionExecRow()],["cm-immortal",()=>guardHTML("companion")]]) {
+      for (const [id,html] of [["cm-global-combat",()=>companionSquadRow()+companionPassRow()+companionGrabRow()+companionExecRow()+companionMinionExecRow()],["cm-immortal",()=>guardHTML("companion")]]) {
         const part=document.getElementById(id); if (!part) continue;
         const scratch=document.createElement("div");scratch.innerHTML=html();
         const fresh=scratch.querySelectorAll("button"),active=part.querySelectorAll("button");
@@ -1180,6 +1180,12 @@
         if (cm===view) renderCompanion();
       }
     }
+  }
+  function companionGrabRow() {
+    const state=S.companionGrabBlock || {}, label=cmText("禁用随从投技","Disable companion grabs");
+    return `<div class="control-row${state.on ? " is-on" : ""}"><span class="control-icon">${icon("users")}</span>
+      <div class="control-main"><div class="control-title">${label}</div><div class="control-desc">${cmText("限制随从发起新的抓取。已开始的动作会播完，处决使用独立设置。","Prevents new companion grabs. Moves in progress finish normally. Executions use their own settings.")}</div></div>
+      <button type="button" class="switch" role="switch" aria-checked="${!!state.on}" aria-label="${label}" data-action="companion-grabs" ${!RT.online() || !state.supported || ui.busy.has("set_companion_grab_block") ? "disabled" : ""}></button></div>`;
   }
   function companionPassRow() {
     const h = S.companionPass || { supported: false, on: false }, busy = ui.busy.has("set_companion_passage"), shown = h.on && h.supported;
@@ -1861,8 +1867,8 @@
     const time = S.clock.state === "ended" ? ` · ${t("field.time", { time: fmtClock(S.clock.seconds) })}` : "";
     const startBlocked = gameBlocker("field") || (fighting || relayReady ? "" : !(S.blue > 0 && S.red > 0) ? t("field.needBoth") : "");
     const startBusy = ui.busy.has("start");
-    const rematchable = !relay && Object.keys(ui.roster.blue).length && Object.keys(ui.roster.red).length;
-    const stopDisabled = !RT.online() || (fieldTotal() === 0 && S.fight === "idle" && !S.cleanup && !summonsWaiting()) || ui.busy.has("stop");
+    const rematchable = !relay && (RT.latestMatchReport || Object.keys(ui.roster.blue).length && Object.keys(ui.roster.red).length);
+    const stopDisabled = !canClear();
     const unfinished = S.cleanup && RT.online()
       ? S.cleanup === "spawn_uncertain"
         ? `<div class="callout callout-red field-callout">${icon("alert")}<div class="callout-body"><strong>${esc(t("field.uncertain.title"))}</strong><span>${esc(t("field.uncertain.body"))}</span></div></div>`
@@ -1870,7 +1876,7 @@
       : "";
     const actions = showResult
       ? `<div class="result-banner"><span class="trophy">${icon("trophy")}</span><div><strong>${esc(t("field.winner." + S.winner))}</strong><p>${esc((S.winner === "draw" ? t("field.result.draw") : t("field.result.left", { n: S[S.winner] })) + time)}</p></div></div>
-        <div class="result-actions">${rematchable ? `<button class="btn btn-primary btn-sm" type="button" data-action="rematch" ${ui.busy.has("rematch") ? "disabled" : ""}>${icon("refresh", "icon-sm")}${esc(t("field.rematch"))}</button>` : ""}<button class="btn btn-secondary btn-sm" type="button" data-action="stop">${icon("trash", "icon-sm")}${esc(t("field.cleanup"))}</button></div>`
+        <div class="result-actions">${rematchable ? `<button class="btn btn-primary btn-sm" type="button" data-action="rematch" ${S.summonQueue?.on || ui.busy.has("rematch") ? "disabled" : ""}>${icon("refresh", "icon-sm")}${esc(t(S.summonQueue?.on ? "spawnQueue.disableFailed" : "field.rematch"))}</button>` : ""}<button class="btn btn-secondary btn-sm" type="button" data-action="stop">${icon("trash", "icon-sm")}${esc(t("field.cleanup"))}</button></div>`
       : `<div class="battle-actions">
           <button class="btn btn-lg btn-block btn-primary" type="button" data-action="start" ${startBlocked || fighting || startBusy ? "disabled" : ""}>
             ${startBusy ? '<span class="spinner"></span>' : fighting ? '<span class="dot" style="background:var(--red);animation:pulse 1s infinite"></span>' : icon("play")}<span>${esc(relay ? t(fighting ? "queueSettings.running" : "queueSettings.start") : fighting ? t("field.fighting") : t("field.start"))}</span>${fighting || startBusy ? "" : keyCap(S.keys.start)}
@@ -1880,10 +1886,10 @@
     const clock = fighting && S.clock.state === "running"
       ? `<span class="battle-clock" id="battle-clock" title="${esc(t("field.clockHint"))}">${icon("clock", "icon-sm")}<span>${esc(fmtClock(S.clock.seconds))}</span></span>` : "";
     el.innerHTML = `<div class="dock-title"><span style="display:flex;align-items:center;gap:8px">${esc(t("field.title"))}<span class="phase phase-${S.fight}">${esc(t("field.phase." + S.fight))}</span>${clock}</span>
-        <button class="btn btn-ghost stop-btn" type="button" data-action="stop" ${stopDisabled ? "disabled" : ""} title="${esc(t("field.stopHint"))}">${ui.busy.has("stop") ? '<span class="spinner" style="width:12px;height:12px"></span>' : icon("trash", "icon-sm")}${esc(t("field.stop"))}${keyCap(S.keys.stop)}</button></div>
+        <button class="btn btn-ghost stop-btn" type="button" data-action="stop" ${stopDisabled ? "disabled" : ""} title="${esc(t("field.stopHint"))}">${ui.busy.has("stop") ? '<span class="spinner" style="width:12px;height:12px"></span>' : icon("trash", "icon-sm")}${esc(clearLabel())}${keyCap(S.keys.stop)}</button></div>
       <div class="scoreboard">${side("blue")}<div class="vs">VS</div>${side("red")}</div>
-      ${RT.latestMatchReport ? `<div class="match-report-entry"><button class="btn btn-secondary btn-sm" type="button" data-action="match-report-open">${icon("info", "icon-sm")}${esc(t("matchReport.title"))}</button></div>` : ""}
-      ${note}${unfinished}
+      ${RT.latestMatchReport ? `<div class="match-report-entry"><button class="btn btn-secondary btn-sm" type="button" data-action="match-report-open">${icon("info", "icon-sm")}${esc(t("matchReport.title"))}</button> <button class="btn btn-secondary btn-sm" data-action="lineups">${esc(cmText("阵容收藏","Saved lineups"))}</button></div>` : ""}
+      ${placementBanner()}${note}${unfinished}
       ${actions}`;
     for (const team of ["blue", "red"]) {
       if (ui.lastCounts[team] !== S[team]) $(`#count-${team}`)?.classList.add("count-bump");
@@ -2053,7 +2059,8 @@
       (outcome ? '<p class="match-outcome">' + esc(outcome) + '</p>' : '') +
       (report.truncated === true ? '<p class="muted">' + esc(t("matchReport.truncated")) + '</p>' : '') +
       '<div class="match-columns">' + columns.join("") + '</div>' + formula + '</div><div class="dialog-foot">' + close +
-      '<button class="btn btn-secondary" type="button" data-action="match-report-copy">' + esc(t("matchReport.copy")) +
+      '<button class="btn btn-secondary" type="button" data-action="lineup-save">'+esc(cmText("收藏本局阵容","Save lineup"))+'</button>'+
+      '<button class="btn btn-secondary" type="button" data-action="match-report-copy">'  + esc(t("matchReport.copy")) +
       '</button><button class="btn btn-primary" type="button" data-action="match-report-save">' + esc(t("matchReport.save")) + '</button></div>';
   }
   async function openMatchReport() {
@@ -2470,6 +2477,7 @@
         } else {
           toast({ id: "summon-queue-intake", kind: "info", title: t("spawnQueue.sent"), body: t("spawnQueue.sentHelp") });
         }
+        return job;
       } catch (error) {
         toast({ id: "summon-queue-intake", kind: "error", title: t("spawnQueue.failed"), body: reasonText(error.code, error.detail) });
       }
@@ -2495,8 +2503,10 @@
       } else {
         toast({ id: tid, kind: "error", title: t("toast.summon.fail", { name: u.name }), body: reasonText(job.code, job.message), actions: [{ label: t("history.open"), action: "open-history" }] });
       }
+      return job;
     } catch (error) {
       toast({ id: tid, kind: "error", title: t("toast.notSent"), body: reasonText(error.code, error.detail) });
+      return {status:"failed",message:error.detail||error.message};
     } finally {
       ui.busy.delete("spawn");
       renderDock();
@@ -2524,16 +2534,25 @@
       renderDock();
     }
   }
+  function canClear() {
+    return RT.online() && (fieldTotal()>0 || S.fight!=="idle" || !!S.cleanup || !!summonsWaiting()) && !ui.busy.has("stop");
+  }
+  function clearLabel() {
+    if (S.cleanup) return cmText("继续清理","Retry clear");
+    if (!fieldTotal() && summonsWaiting()) return cmText("取消排队","Cancel queue");
+    return t("field.stop");
+  }
   function confirmStop() {
     // Nothing left to remove: only the unfinished part of the last cleanup, no need to confirm.
-    if (fieldTotal() === 0) { stopAll(); return; }
+    if (fieldTotal() === 0 && !summonsWaiting()) { stopAll(); return; }
     openDialog("confirm", `<div class="dialog-head"><h2 id="dlg-title">${esc(t("stop.confirmTitle"))}</h2></div>
-      <div class="dialog-body"><p>${esc(t("stop.confirmBody", { n: fieldTotal() }))}</p>${S.statMatch.baseline ? `<p class="dialog-note">${icon("scale", "icon-sm")}<span>${esc(t("stop.matchReset"))}</span></p>` : ""}</div>
+      <div class="dialog-body"><p>${esc(t("stop.confirmBody", { n: fieldTotal() }))}</p>${summonsWaiting() ? `<p>${esc(cmText("同时取消排队请求","Queued requests to cancel"))} · ${Number(S.summonQueue.waiting||0)+Number(S.summonQueue.transit||0)}${S.summonQueue.running ? cmText("（另有一项执行中）"," (+ one in progress)") : ""}</p>` : ""}${S.statMatch.baseline ? `<p class="dialog-note">${icon("scale", "icon-sm")}<span>${esc(t("stop.matchReset"))}</span></p>` : ""}</div>
       <div class="dialog-foot"><button class="btn btn-ghost" type="button" data-action="dialog-close">${esc(t("common.cancel"))}</button><button class="btn btn-danger-solid" type="button" data-action="stop-confirm" data-autofocus>${icon("trash", "icon-sm")}${esc(t("field.stop"))}</button></div>`, "dialog-sm");
   }
   async function stopAll() {
     closeDialog();
     if (ui.busy.has("stop")) return;
+    abandonPlacement();
     ui.busy.add("stop");
     renderDock();
     const tid = toast({ kind: "pending", title: t("toast.stop.pending") });
@@ -2554,44 +2573,193 @@
       renderDock();
     }
   }
-  async function rematch() {
-    if (S.summonQueue?.on) {
-      toast({ kind: "warning", title: t("spawnQueue.disableFailed") });
-      return;
+  let placement=null, previewPlan=null;
+  const planKey = item => [item.team,(item.path||item.id).toLowerCase(),String(item.formation)].join("|");
+  function planFromReport(report) {
+    if (!report || report.schema!==1 || report.truncated || report.relay?.enabled || !Array.isArray(report.units)) return null;
+    const rows=new Map();
+    for (const u of report.units) {
+      if (u.escort || u.summoned || u.reserve || !["blue","red"].includes(u.team)) continue;
+      const id=u.classPath?.split(".").pop()?.replace(/_C$/,"");
+      if (!id) return null;
+      const row={id,path:u.classPath,team:u.team,n:0,formation:ENTOURAGE_UNITS.has(id) && typeof u.formation==="boolean" ? u.formation : null};
+      const key=planKey(row);
+      if (!rows.has(key)) rows.set(key,row);
+      rows.get(key).n++;
     }
-    // The stop below makes equal stats pick a new baseline, so the old baseline is summoned first
-    // and the rematch keeps the same numbers.
-    const baseId = S.statMatch.mode === "match" ? S.statMatch.baseline?.id : null;
-    const lineup = ["blue", "red"].flatMap(team => Object.entries(ui.roster[team]).map(([id, n]) => ({ id, team, n })))
-      .sort((a, b) => (b.id === baseId) - (a.id === baseId));
-    if (!lineup.length || ui.busy.has("rematch")) return;
+    const items=[...rows.values()];
+    const base=report.baselineUnit?.split(".").pop()?.replace(/_C$/,"");
+    if (base) items.sort((a,b)=>Number(b.id===base)-Number(a.id===base));
+    const mode=["match","custom","game"].includes(report.statsMode)?report.statsMode:"game";
+    return ["blue","red"].every(team=>items.some(r=>r.team===team)) ?
+      {items,mode,values:mode==="custom" && report.customValues && !Array.isArray(report.customValues)?report.customValues:null} : null;
+  }
+  function planText(item) {
+    const rule=item.formation==null?"":item.formation?cmText(" · 带队"," · entourage"):cmText(" · 单体"," · solo");
+    return teamName(item.team)+" · "+(byId.get(item.id)?.name || item.id)+" ×"+item.n+rule;
+  }
+  function listPlans() { const v=store.get("savedLineups",[]);return Array.isArray(v)?v:[]; }
+  function savePlans(v) {
+    store.set("savedLineups",v);
+    if (JSON.stringify(listPlans())!==JSON.stringify(v)) throw Error(cmText("未能保存阵容","Could not save lineup"));
+  }
+  function planPreview(plan,save) {
+    previewPlan=plan;
+    if (!plan) { toast({kind:"warning",title:cmText("需要完整的普通对局开场记录","A complete non-relay opening lineup is required")});return; }
+    const name=plan.name || plan.items.slice(0,2).map(r=>byId.get(r.id)?.name || r.id).join(" / ");
+    const title=save?cmText("收藏本局阵容","Save this lineup"):cmText("摆场预览","Lineup preview");
+    openDialog("lineup-preview",`<div class="dialog-head"><h2 id="dlg-title">${esc(title)}</h2></div><div class="dialog-body">
+      ${save?`<label>${cmText("阵容名称","Lineup name")} <input id="lineup-name" maxlength="64" value="${esc(name.slice(0,64))}"></label>`:`<h3>${esc(name)}</h3>`}
+      <p>${esc(t("stats.mode."+plan.mode))}${plan.mode==="custom" && !plan.values?cmText(" · 沿用当前自定义数值"," · uses current custom values"):""}</p>
+      <ul>${plan.items.map(r=>"<li>"+esc(planText(r))+"</li>").join("")}</ul>
+      ${save?"":`<p>${cmText("将清理当前擂台，按以上阵容摆场。","This clears the current arena and places the lineup shown above.")}</p>`}
+      </div><div class="dialog-foot"><button class="btn btn-ghost" data-action="dialog-close">${esc(t("common.cancel"))}</button>
+      <button class="btn btn-primary" data-action="${save?"lineup-commit":"lineup-place"}" ${!save && (!RT.ready() || S.summonQueue?.on || ui.busy.has("rematch"))?"disabled":""}>${save?cmText("保存","Save"):S.summonQueue?.on?t("spawnQueue.disableFailed"):cmText("确认摆场","Place lineup")}</button></div>`);
+  }
+  function openPlans() {
+    const rows=listPlans();
+    openDialog("lineups",`<div class="dialog-head"><h2 id="dlg-title">${cmText("阵容收藏","Saved lineups")}</h2></div><div class="dialog-body">
+      ${rows.length?rows.map((p,i)=>`<div class="row"><div class="row-main">${esc(p.name)}</div><button class="btn btn-secondary" data-action="lineup-preview" data-index="${i}">${cmText("预览","Preview")}</button>
+      <button class="btn btn-ghost" data-action="lineup-delete" data-index="${i}">${cmText("移除","Remove")}</button></div>`).join(""):cmText("在「最近一场对局」中收藏开场阵容。","Save an opening lineup from Latest Match.")}</div>
+      <div class="dialog-foot"><button class="btn btn-primary" data-action="dialog-close">${esc(t("common.close"))}</button></div>`);
+  }
+  let restoredPlacementSession=null;
+  function checkpoint(p, inFlight=false) {
+    store.set("lineupInProgress",p?{...p,inFlight}:null);
+  }
+  function restorePlacement() {
+    const session=S.arenaRosterSession;
+    if(!session || restoredPlacementSession===session)return;
+    restoredPlacementSession=session;
+    if(placement?.session===session)return;
+    const saved=store.get("lineupInProgress",null);
+    placement=saved?.session===session && Array.isArray(saved.plan?.items) && saved.done ? saved:null;
+    if(placement){
+      placement.uncertain=placement.uncertain || placement.inFlight;
+      placement.error=placement.uncertain ? cmText("上一次操作的回执未确认，请核对后重新摆场","Previous outcome unconfirmed. Inspect before starting over.") :
+        cmText("上次摆场尚未完成，请核对名册后继续","Previous placement unfinished. Resume after checking the roster.");
+    }
+  }
+  function abandonPlacement() {
+    if (placement) {
+      placement={...placement,uncertain:false,phase:"clear",done:{},error:cmText("已停止摆场，可重新开始","Placement stopped. You can restart.")};
+      checkpoint(placement);
+    }
+  }
+  function placementBanner() {
+    restorePlacement();
+    if (!placement || placement.session!==S.arenaRosterSession || !placement.error) return "";
+    const row=placement.plan.items.find(r=>(placement.done[planKey(r)]||0)<r.n);
+    const missing=row?planText({...row,n:row.n-(placement.done[planKey(row)]||0)}):cmText("阵容已齐","Lineup complete");
+    return `<div class="callout callout-amber"><div class="callout-body"><strong>${esc(missing)}</strong><span>${esc(placement.error)}</span>
+      <div class="callout-actions"><button class="btn btn-primary btn-sm" data-action="placement-resume" ${placement.uncertain || ui.busy.has("rematch") || S.summonQueue?.on?"disabled":""}>${cmText("继续","Resume")}</button>
+      <button class="btn btn-secondary btn-sm" data-action="placement-restart" ${ui.busy.has("rematch")?"disabled":""}>${cmText("重新摆场…","Start over…")}</button></div></div></div>`;
+  }
+  function startPlacement(plan,fight) {
+    if (ui.busy.has("rematch") || !RT.ready() || S.summonQueue?.on) return;
+    if (!plan?.items?.length || plan.items.some(r=>r.path && RT.lineupUnit ? !RT.lineupUnit(r.path) : !byId.has(r.id) || (S.summonLimits && !S.summonLimits[r.id]))) {
+      toast({kind:"warning",title:cmText("阵容中有当前目录不可召唤的角色","This lineup contains an unavailable fighter")}); return;
+    }
+    placement={plan,fight,session:S.arenaRosterSession,phase:"clear",done:{},error:"",uncertain:false};
+    restoredPlacementSession=placement.session;checkpoint(placement);closeDialog();return resumePlacement();
+  }
+  async function resumePlacement() {
+    const p=placement;
+    if (!p || p.uncertain || ui.busy.has("rematch") || !RT.ready() || S.summonQueue?.on) return;
+    const current=()=>{if (p!==placement || p.session!==S.arenaRosterSession || !RT.ready() || S.summonQueue?.on)
+      throw Error(cmText("会话或队列状态已变化","Session or queue state changed"));};
+    const send=async(action,payload)=>{current();const j=await RT.command(action,payload);current();return j;};
+    const expect=j=>{if(j.status!=="succeeded")throw Error(reasonText(j.code,j.detail||j.message));};
     ui.busy.add("rematch");
-    const tid = toast({ kind: "pending", title: t("toast.rematch.pending") });
+    const retry=!!p.error && p.phase==="spawn";p.error="";
+    const tid=toast({kind:"pending",title:p.fight?t("toast.rematch.pending"):cmText("正在摆场…","Placing lineup…")});
+    renderDock();
     try {
-      let job = await RT.command("stop");
-      if (job.code === "restorePending") job = await RT.command("stop");
-      if (job.status !== "succeeded") throw job;
-      ui.roster = { blue: {}, red: {}, neutral: {}, companion: ui.roster.companion };
-      renderDock();
-      for (const [i, item] of lineup.entries()) {
-        for (let left = item.n; left > 0; left -= 8) {
-          const n = Math.min(8, left);
-          toast({ id: tid, kind: "pending", title: t("toast.rematch.progress", { i: i + 1, total: lineup.length }) });
-          job = await RT.command("spawn", { unit_id: item.id, team: item.team, count: n });
-          if (job.status !== "succeeded") throw job;
-          ui.roster[item.team][item.id] = (ui.roster[item.team][item.id] || 0) + n;
-          renderBattle();
+      if (p.phase==="clear") {
+        let j=await send("stop");if(j.code==="restorePending")j=await send("stop");expect(j);
+        ui.roster={blue:{},red:{},neutral:{},companion:ui.roster.companion};p.done={};p.phase="settings";
+      }
+      if (p.phase==="settings") {
+        const mode=p.plan.mode;
+        if (mode!==S.statMatch.mode || (mode==="custom" && p.plan.values)) {
+          const values=mode==="custom"?(p.plan.values || (await RT.statSettings()).values):undefined;
+          expect(await send("set_stat_mode",{mode,values}));
+        }
+        p.phase="spawn";checkpoint(p);
+      }
+      if (retry && RT.arenaRoster) {
+        const live=await RT.arenaRoster();current();
+        if (!live.ready || !live.editable || live.session!==p.session) throw Error(cmText("等待当前地图名册就绪","Waiting for the current roster"));
+        const actual={};
+        for(const u of live.units){
+          if(u.helper===true)continue;
+          if(u.helper!==false || u.state!=="alive")throw Error(cmText("场上有未确认或倒地单位，请检查阵容","Check the unconfirmed or downed fighters"));
+          const id=rosterUnitId(u),formation=ENTOURAGE_UNITS.has(id)?u.formation:null;
+          const matched=p.plan.items.find(r=>r.team===u.team && (r.path?r.path.toLowerCase()===u.path.toLowerCase():r.id===id) &&
+            (r.formation===null || r.formation===formation));
+          if(!matched)throw Error(cmText("场上有原阵容以外的单位，请检查后重新摆场","Unexpected fighter on the field. Inspect before starting over."));
+          const key=planKey(matched);
+          actual[key]=(actual[key]||0)+1;
+        }
+        if(Object.keys(actual).some(k=>!p.plan.items.some(r=>planKey(r)===k)) ||
+          p.plan.items.some(r=>(actual[planKey(r)]||0)!==(p.done[planKey(r)]||0)))
+          throw Error(cmText("名册与回执不一致，请稍后重试或重新摆场","Roster differs from receipts. Retry after refresh or start over."));
+        if(S.statMatch.mode!==p.plan.mode && Object.keys(actual).length)
+          throw Error(cmText("数值模式已更改，请重新摆场","Stat mode changed; start over to reapply it."));
+        p.done=actual;
+      }
+      for(const row of p.plan.items){
+        const key=planKey(row);
+        while((p.done[key]||0)<row.n){
+          const n=Math.min(8,RT.lineupUnit?.(row.path)?.limit || S.summonLimits?.[row.id] || 8,row.n-(p.done[key]||0));
+          toast({id:tid,kind:"pending",title:cmText("正在召唤","Summoning"),body:planText({...row,n})});
+          const payload={team:row.team,unit_id:row.id,count:n};
+          if(row.path)payload.class_path=row.path;
+          if(typeof row.formation==="boolean")payload.formation=row.formation;
+          checkpoint(p,true);
+          let j;try {j=await send("spawn",payload);}catch(e){p.uncertain=true;throw e;}
+          const count=j.spawned;
+          if(j.status==="uncertain" || !Number.isInteger(count) || count<0 || count>n){p.uncertain=true;throw Error(cmText("召唤结果未知，请核对后重新摆场","Unknown spawn outcome. Inspect the field before starting over."));}
+          p.done[key]=(p.done[key]||0)+count;
+          ui.roster[row.team][row.id]=(ui.roster[row.team][row.id]||0)+count;
+          checkpoint(p);expect(j);if(count!==n)throw Error(cmText("仅部分单位到场","Only part of the batch arrived"));
         }
       }
-      job = await RT.command("start");
-      if (job.status !== "succeeded") throw job;
-      toast({ id: tid, kind: "success", title: t("toast.rematch.ok") });
-    } catch (error) {
-      toast({ id: tid, kind: "error", title: t("toast.rematch.fail"), body: S.cleanup ? cleanupBlocker() : reasonText(error.code, error.detail || error.message), actions: S.cleanup && S.cleanup !== "spawn_uncertain" ? [{ label: t("field.unfinished.again"), action: "stop-again" }] : [] });
-    } finally {
-      ui.busy.delete("rematch");
-      renderDock();
+      if(p.fight){
+        checkpoint(p,true);
+        let result;
+        try {result=await send("start");}catch(e){p.uncertain=true;throw e;}
+        if(result.status==="uncertain")p.uncertain=true;
+        expect(result);
+      }
+      placement=null;checkpoint(null);toast({id:tid,kind:"success",title:p.fight?t("toast.rematch.ok"):cmText("阵容已摆好","Lineup placed")});
+    }catch(e){if(placement===p){p.error=e.message||String(e);checkpoint(p);toast({id:tid,kind:"warning",title:p.fight?t("toast.rematch.fail"):cmText("摆场未完成","Placement incomplete"),body:p.error});}}
+    finally{ui.busy.delete("rematch");renderDock();}
+  }
+  async function rematch() {
+    if (S.summonQueue?.on || ui.busy.has("rematch"))return;
+    if(placement?.session===S.arenaRosterSession && placement?.error)return resumePlacement();
+    const session=S.arenaRosterSession;
+    let plan=null;
+    if(RT.latestMatchReport){
+      try {
+        const report=await RT.latestMatchReport();
+        if(report?.session && report.session===session){
+          plan=planFromReport(report);
+          if(!plan){planPreview(null,false);return;}
+        }
+      }
+      catch(e){toast({kind:"error",title:t("matchReport.error")});return;}
     }
+    if(session!==S.arenaRosterSession)return;
+    if(!plan){
+      const items=["blue","red"].flatMap(team=>Object.entries(ui.roster[team]).map(([id,n])=>({id,n,team,
+        formation:ENTOURAGE_UNITS.has(id)?unitRuleValue(id,"entourage")==="on":null})));
+      const base=S.statMatch.baseline?.id;items.sort((a,b)=>Number(b.id===base)-Number(a.id===base));
+      if(!["blue","red"].every(t=>items.some(x=>x.team===t)))return;
+      plan={items,mode:S.statMatch.mode,values:null};
+    }
+    return startPlacement(plan,true);
   }
 
   // ---------- Hotkey capture ----------
@@ -3551,6 +3719,31 @@
     renderBattleMusicState();
     try { await result; } finally { renderBattleMusicState(); }
   }
+  let wallpaper=false, changingSkin=false;
+  function applySkin(value) {
+    if (value===null || value===undefined) return;
+    if (value && (typeof value!=="string" || !/^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(value))) return;
+    wallpaper=!!value;
+    document.documentElement.classList.toggle("has-wallpaper",wallpaper);
+    if (wallpaper) document.documentElement.style.setProperty("--desktop-wallpaper",'url("'+value+'")');
+    else document.documentElement.style.removeProperty("--desktop-wallpaper");
+    if (ui.page==="settings") renderPage();
+  }
+  async function changeSkin(method) {
+    if (changingSkin || !RT.appearance) return;
+    changingSkin=true;
+    try { applySkin(await RT.appearance[method]()); }
+    catch(e){ toast({kind:"error",title:cmText("背景图片读取失败","Could not load the background"),body:e.message}); }
+    finally { changingSkin=false; }
+  }
+  function desktopControls() {
+    if (!RT.appearance) return "";
+    return `<div class="skin-controls">
+      <button type="button" class="btn btn-secondary" data-action="pick-skin">${cmText("选择背景图片","Choose background image")}</button>
+      ${wallpaper ? `<button type="button" class="btn btn-ghost" data-action="clear-skin">${cmText("移除背景","Remove background")}</button>` : ""}
+      <button type="button" class="btn btn-primary" data-action="show-overlay">${esc(t("desktop.overlay"))}</button></div>
+      <p class="muted">${cmText("置顶操作条适用于窗口化或无边框游戏。拖动状态栏可移动，点「返回助手」恢复完整面板。","Use floating controls over a windowed or borderless game. Drag the status area to move them, or choose Full app to return.")}</p>`;
+  }
   function settingsHTML() {
     const opt = (action, value, checked, main, sub = "", extra = "") => `<button class="option ${extra}" type="button" role="radio" aria-checked="${checked}" data-action="${action}" data-value="${value}"><span class="radio"></span><span class="option-main"><span>${main}</span>${sub ? `<small>${sub}</small>` : ""}</span></button>`;
     const sw = (key, title, desc) => `<div class="row"><div class="row-main"><div class="row-title">${esc(title)}</div><div class="row-desc">${esc(desc)}</div></div><button class="switch" type="button" role="switch" aria-checked="${ui.settings[key]}" data-action="toggle-setting" data-setting="${key}" aria-label="${esc(title)}"></button></div>`;
@@ -3569,7 +3762,7 @@
       <section class="card"><div class="card-head"><h2 class="card-title">${esc(t("settings.appearance"))}</h2></div>
         <div class="card-body"><div class="theme-tiles" role="radiogroup" aria-label="${esc(t("settings.appearance"))}">
           ${["light", "dark"].map(th => `<button class="theme-tile" type="button" role="radio" aria-checked="${ui.theme === th}" data-action="set-theme" data-value="${th}"><span class="theme-preview ${th}"><i></i><i></i></span><span class="theme-label"><span class="radio"></span>${esc(t("settings.theme." + th))}</span></button>`).join("")}
-        </div></div></section>
+        </div>${desktopControls()}</div></section>
       <section class="card"><div class="card-head"><h2 class="card-title">${esc(t("settings.game"))}</h2>${S.installed ? `<span class="chip chip-green">${icon("check")}${esc(t("settings.game.ok"))}</span>` : ""}</div>
         <div class="card-body">
           <div class="field-label" style="margin-top:4px">${esc(t("settings.game.path"))}</div>
@@ -3970,6 +4163,7 @@
       case "set_execution_camera": return t("action.set_execution_camera", { state: t(p.enabled ? "fun.on" : "fun.off") });
       case "set_execution_appearance": return t("action.set_execution_appearance", { state: t(p.enabled ? "fun.on" : "fun.off") });
       case "set_companion_executions": return t("action.set_companion_executions", { state: t(p.enabled ? "fun.on" : "fun.off") });
+      case "set_companion_grab_block": return cmText("禁用随从投技","Disable companion grabs")+" · "+t(p.enabled ? "fun.on" : "fun.off");
       case "set_companion_passage": return t("action.set_companion_passage", { state: t(p.enabled ? "fun.on" : "fun.off") });
       case "set_companion_minion_executions": return t("action.set_companion_minion_executions", { state: t(p.enabled ? "fun.on" : "fun.off") });
       case "toggle_photo": case "photo_panel": case "toggle_selfie": case "selfie_pose": case "selfie_next": case "selfie_shot":
@@ -4309,6 +4503,9 @@
     "set-theme": el => setTheme(el.dataset.value),
     "set-lang": el => setLanguage(el.dataset.value),
     "language-support-settings": () => { closePopover(); go("settings"); $("#language-support")?.scrollIntoView({ block: "center" }); },
+    "pick-skin": () => changeSkin("pick"),
+    "clear-skin": () => changeSkin("clear"),
+    "show-overlay": () => RT.appearance?.overlay().catch(e=>toast({kind:"error",title:t("desktop.overlay"),body:e.message})),
     "open-author-notice": () => openDialog("author-notice", authorNoticeHTML()),
     "open-update": () => { closePopover(); openUpdate(); },
     "open-history": el => { if (el.dataset.toastId) dismissToast(el.dataset.toastId); openHistory(); },
@@ -4349,6 +4546,17 @@
     "stop-confirm": () => stopAll(),
     "stop-again": el => { if (el.dataset.toastId) dismissToast(el.dataset.toastId); stopAll(); },
     rematch: () => rematch(),
+    lineups: openPlans,
+    "lineup-save": () => planPreview(planFromReport(dlg?.report),true),
+    "lineup-commit": () => {
+      const name=$("#lineup-name")?.value.trim().slice(0,64);if(!name || !previewPlan)return;
+      try{savePlans([...listPlans(),{...previewPlan,name}]);openPlans();}catch(e){toast({kind:"error",title:e.message});}
+    },
+    "lineup-preview": el => planPreview(listPlans()[Number(el.dataset.index)],false),
+    "lineup-delete": el => {savePlans(listPlans().filter((_,i)=>i!==Number(el.dataset.index)));openPlans();},
+    "lineup-place": () => startPlacement(previewPlan,!!previewPlan?.restartFight),
+    "placement-resume": resumePlacement,
+    "placement-restart": () => placement && planPreview({...placement.plan,restartFight:placement.fight},false),
     // The report comes back as one message, its parts split by "；" (save_repair.lua).
     "repair-save": async () => {
       const pending = run("repair_save", { ok: j => {
@@ -4433,6 +4641,7 @@
       if (S.executionAppearance?.supported) return run("set_execution_appearance", { payload: { enabled: !S.executionAppearance.on } });
     },
     "companion-executions": () => toggleCompanionExec(),
+    "companion-grabs": () => run("set_companion_grab_block", {payload:{enabled:!S.companionGrabBlock?.on}, ok:()=>cmText("随从投技设置已保存","Companion grab setting saved")}),
     "companion-passage": () => toggleCompanionPass(),
     "companion-minion-executions": () => toggleCompanionMinionExec(),
     "match-focus": () => { const el = $("#dock-match"); el?.scrollIntoView({ block: "nearest", behavior: "smooth" }); el?.querySelector(".switch")?.focus({ preventScroll: true }); },
@@ -4576,6 +4785,48 @@
     }, 400);
   }
 
+  const hudReceipt={until:0,text:"",serial:0};
+  function hudResult(key,j) {
+    if (!j) return cmText("未取得操作回执","No action receipt");
+    if (key==="recall"){
+      const m=/已召回\s*(\d+)\/(\d+)/.exec(j.message || "");
+      if(m)return cmText("召回到位 ","Recalled ")+m[1]+"/"+m[2];
+    }
+    if (j.status==="uncertain") return cmText("结果待确认","Outcome unconfirmed");
+    if (j.status==="failed") return (key==="summon" && j.spawned>0 ? cmText("已出场 ","Spawned ")+j.spawned+" · " : "")+
+      reasonText(j.code,j.detail||j.message);
+    if (j.action==="queue_spawn" || j.status==="queued" || j.status==="pending") return cmText("已加入队列","Queued");
+    if(j.status!=="succeeded") return cmText("等待游戏确认","Waiting for game");
+    if(key==="summon")return cmText("已出场 ","Spawned ")+String(j.spawned ?? "?");
+    if(key==="start")return cmText("游戏已确认开战指令","Start confirmed by game");
+    return j.message || cmText("游戏已确认","Confirmed by game");
+  }
+  window.PGHud = {
+    state() {
+      const ready=RT.ready(), live=RT.online();
+      const name=selected()?.name || cmText("未选角色","No fighter selected");
+      return {text:Date.now()<hudReceipt.until ? hudReceipt.text : name+" ×"+ui.count+" · "+teamName(ui.team)+"\n"+(live ?
+        teamName("blue")+" "+S.blue+"   "+teamName("red")+" "+S.red+"   "+teamName("companion")+" "+S.companion :
+        cmText("游戏未连接","Game offline")),
+        summon:ready && !summonBlocker() && !ui.busy.has("spawn"), start:ready && !S.frozen && S.fight!=="fighting" &&
+          (S.blue>0 && S.red>0 || S.summonQueue?.on && S.summonQueue.mode!=="TIMED" && !S.summonQueue.relayStarted &&
+            S.blue+S.summonQueue.blueReserve>0 && S.red+S.summonQueue.redReserve>0) && !ui.busy.has("start"),
+        recall:ready && S.companion>0 && !ui.busy.has("recall_companions"),stop:canClear(),stopLabel:clearLabel()};
+    },
+    async press(key) {
+      if (!["summon","start","stop","recall"].includes(key) || !this.state()[key]) return;
+      if(key==="stop"){actions.stop();return;}
+      const serial=++hudReceipt.serial;
+      const queued=key==="summon" && S.summonQueue?.on;
+      let job;
+      try {job=await actions[key==="recall"?"recall-companions":key]();}
+      catch(e){job={status:"failed",message:e.message};}
+      if(serial===hudReceipt.serial){
+        hudReceipt.text=queued && job?.status==="succeeded" ? cmText("已加入队列","Queued") : hudResult(key,job);
+        hudReceipt.until=Date.now()+4500;
+      }
+    }
+  };
   document.addEventListener("click", e => {
     const el = e.target.closest("[data-action]");
     if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePopover();
@@ -4875,6 +5126,7 @@
   // ---------- Boot ----------
   if (!RT.demo) $("#demo-fab")?.remove();
   ui.prevGame = S.game;
+  if (RT.appearance) { document.getElementById("overlay-quick").hidden=false; changeSkin("load"); }
   renderAll();
   scheduleSync();
   showLanguageNotice();

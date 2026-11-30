@@ -1189,7 +1189,7 @@ function Arena.new(options)
         return cleanupStep(recoverRetired)
     end
 
-    function instance:spawn(path, requestedTeam, requestedCount, preserveSelection, dual)
+    function instance:spawn(path, requestedTeam, requestedCount, preserveSelection, dual, formationOverride)
         return run(function()
             prune()
             local block=spawn_block()
@@ -1268,6 +1268,7 @@ function Arena.new(options)
             local spawned, activated, failures = 0, 0, 0
             local formation
             if options.formationEnabled then local ok,value=invoke("formationEnabled",entry.path);if ok then formation=value end end
+            if formation~=nil and type(formationOverride)=="boolean" then formation=formationOverride end
             local escorted, escortsWanted = 0, 0
             local spawnWarning
             local refusal   -- why a unit was not started (spawnClass outcome not_started), said in the reply
@@ -1872,6 +1873,7 @@ function Arena.new(options)
             if members then members[#members+1]=memberRow(unit,isStand) end
             if rosterWorld and unit.rosterId and unit.rosterWorld==rosterWorld then
                 roster[#roster+1]={id=unit.rosterId,team=unit.team,path=unit.class_path,ordinal=unit.rosterOrdinal,
+                    helper=unit.rosterParent~=nil or unit.reportEscort==true or unit.summoner~=nil,formation=unit.formation,
                     state=alive==nil and 'unknown' or alive and 'alive' or 'down',hp=hp}
             end
         end

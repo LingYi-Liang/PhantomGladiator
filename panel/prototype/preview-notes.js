@@ -1,5 +1,73 @@
 // Cumulative notes after each stable base. Each paragraph part is available from its first beta build.
 window.PG_PREVIEW_NOTES = {
+  "0.40.26": {
+    "title": {
+      "zh": "随从投技、背景图片与透明置顶操作条",
+      "en": "Companion grabs, backgrounds and floating controls"
+    },
+    "added": [
+      [
+        {
+          "since": 1,
+          "zh": "在设置的「外观」中选择本机 PNG、JPEG 或 BMP 图片作为背景，可随时移除。图片保存在本机，重新打开助手会恢复。",
+          "en": "Choose a local PNG, JPEG or BMP background in Settings under Appearance. The assistant remembers it on this PC and you can remove it at any time."
+        }
+      ],
+      [
+        {
+          "since": 1,
+          "zh": "从顶栏或外观设置打开透明置顶操作条，可查看当前召唤选择及场上人数、召唤、开战或召回。拖动状态栏可移动位置，按钮间的空白可直接点到下方窗口。清场会返回主面板确认。适用于窗口化或无边框游戏。",
+          "en": "Open floating controls from the toolbar or Appearance to see your summon selection and team counts, summon a fighter, start a fight or recall companions. Drag the status area to move it. Clicks in the gaps reach the window underneath. Clear returns to the main panel for confirmation. Use windowed or borderless game mode."
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "在「最近一场对局」中收藏普通对局的开场阵容。预览后可以重摆双方角色、数量、带队选择和数值模式，自动生成的队员由主将带出。",
+          "en": "Save a regular match’s opening lineup from Latest Match. Preview both sides and place their fighters, counts, entourage choices and stat mode again. Leaders bring their own escorts."
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "透明置顶操作条记住上次位置，召唤、开战或召回后短暂显示游戏回执，包括部分召回的人数。",
+          "en": "Floating controls remember their position and briefly show summon, start and recall receipts, including partial recalls."
+        }
+      ]
+    ],
+    "combat": [
+      [
+        {
+          "since": 1,
+          "zh": "随从全局设置新增「禁用随从投技」，默认关闭。开启后限制随从发起新的抓取，同名擂台单位与随从处决保留各自规则。",
+          "en": "Companion settings now offer Disable companion grabs, off by default. Enable it to restrict new grabs by companions. Arena fighters of the same class and executions keep their own rules."
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "已在场随从的投技技能列表分轮复查，新随从登场仍立即检查，已限制技能的冷却照常续期。",
+          "en": "Existing companions take turns refreshing their grab ability lists. New followers are checked immediately and active restrictions are renewed independently."
+        }
+      ]
+    ],
+    "fixes": [
+      [
+        {
+          "since": 2,
+          "zh": "重赛中途失败会保留目标阵容和已到场数量。核对名册后可以只补缺项；结果不明时可核对并重新摆场。定时排队开启时，结算页直接显示重赛条件。",
+          "en": "A failed rematch retains the intended lineup and confirmed arrivals. Resume after a roster check to fill missing places. For an unknown outcome, inspect the field and start over. The results page shows when the timed summon queue must be switched off."
+        }
+      ],
+      [
+        {
+          "since": 2,
+          "zh": "关闭禁用投技后，技能实例标识暂时读不到会继续等待还原。置顶条与主面板共用清场条件，队列待取消或清理未完成时也能操作。",
+          "en": "Disabling the grab restriction retries cooldown restoration when an instance identity is temporarily unreadable. The toolbar and main panel share clear controls for pending queues and unfinished cleanup."
+        }
+      ]
+    ]
+  },
   "0.40.25": {
     "title": {
       "zh": "神医剧情祭阵、七星剑阵与舞狮首跳",

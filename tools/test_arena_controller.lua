@@ -859,6 +859,14 @@ local function escortFixture(overrides)
     e=fixture(options);e.leaders,e.activated,e.dogCls={}, {},dogCls
     return e
 end
+do
+    local f=escortFixture({formationEnabled=function()return false end,escortsFor=function(_,on)
+        if on then return {{path=DOG,count=6,formation=true}} end end})
+    local party=f.arena:spawn(TAMER,'blue',1,nil,nil,true)
+    local solo=f.arena:spawn(TAMER,'red',1,nil,nil,false)
+    local default=f.arena:spawn(TAMER,'blue',1)
+    assert(party.ok and party.spawned_count==1 and party.escort_count==6 and solo.escort_count==0 and default.escort_count==0)
+end
 local pack=escortFixture()
 local packResult=pack.arena:spawn(TAMER,'red',1)
 assert(packResult.ok and packResult.spawned_count==1 and packResult.escort_count==2 and packResult.failure_count==0,packResult.message)

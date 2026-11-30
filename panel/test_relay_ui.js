@@ -8,7 +8,9 @@ const c={S:{summonQueue:q,blue:0,red:0,down:{blue:0,red:0},immortal:{failures:0}
  ui:{busy:new Set(),roster:{blue:{},red:{}},lastCounts:{}},RT:{online:()=>true,ready:()=>true},t:(k,p)=>i18n.t(k,p),esc:v=>String(v??''),icon:()=>'',
  $:selector=>selector==='#dock-battle'?box:null,teamName:String,rosterHTML:()=>'',guardHTML:()=>'',fmtNum:String,
  gameBlocker:()=>'',fieldTotal:()=>0,summonsWaiting:()=>true,keyCap:()=>'',openDialog:(_,html)=>{dialog=html;}};
-vm.createContext(c);vm.runInContext(section('  function rosterAvailable()', '  function rosterUnitId('),c);
+c.cmText=z=>z;c.placementBanner=()=>'';vm.createContext(c);
+vm.runInContext(section('  function canClear()', '  function confirmStop()'),c);
+vm.runInContext(section('  function rosterAvailable()', '  function rosterUnitId('),c);
 vm.runInContext(section('  function renderBattle()', '  function renderView()'),c);
 vm.runInContext(section('  function queueSettingsMessage(', '  function renderSummonQueueSettings()'),c);
 vm.runInContext(section('  function openQueueSettings()', '  async function saveQueueSettings()'),c);

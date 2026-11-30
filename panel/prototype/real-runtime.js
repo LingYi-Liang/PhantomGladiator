@@ -130,6 +130,7 @@ const RealRuntime = (() => {
     // execution_camera_*: the execution camera switch, and whether it is playing now (execution_camera.lua).
     executionCamera: { supported: false, on: false, state: "off" },
     // companion_executions*: whether companions may execute bosses (companion_executions.lua).
+    companionGrabBlock: { supported:false, on:false },
     companionExec: { supported: false, on: false },
     offCombatRegen: { supported: false, on: false, state: "off", failures: 0 },
     battleMusic: { supported: false, mode: "NATIVE", track: "MOYUAN_P1", state: "native", message: "", playing: 0 },
@@ -198,7 +199,8 @@ const RealRuntime = (() => {
         rpcWaiting.delete(m.reply);
         if (m.ok) w.resolve(m.result);
         else w.reject(Object.assign(fail(m.error?.code || "host", m.error?.message || ""), { tried: m.error?.tried || [] }));
-      } else if (m.event === "progress") progress.get(m.task)?.(m);
+      } else if (m.event === "overlayClosed") { overlayOpen=false;schedulePoll(0); }
+      else if (m.event === "progress") progress.get(m.task)?.(m);
       else if (m.event === "gameRunning" && s.gameRunning !== !!m.running) { s.gameRunning = !!m.running; emit({ type: "state", parts: new Set(["update"]) }); }
     });
   }
@@ -217,6 +219,10 @@ const RealRuntime = (() => {
     const id = reportedSelection && catalogSession === s.arenaRosterSession
       && selectionIds.get(reportedSelection.path.toLowerCase());
     s.synced = id ? {unit_id:id, team:reportedSelection.team, count:reportedSelection.count} : null;
+  }
+  let lineupPaths=new Map();
+  function lineupUnit(path) {
+    return catalogSession===s.arenaRosterSession && typeof path==="string" ? lineupPaths.get(path.toLowerCase()) : null;
   }
   function gameId(short) {
     const id = toGame.get(short);
@@ -287,11 +293,12 @@ const RealRuntime = (() => {
     } finally {
       if (catalogController === controller) catalogController = null;
     }
-    const game = new Map(), short = new Map(), ids = new Map(), unitKeys = {}, summonLimits = {};
+    const game = new Map(), short = new Map(), ids = new Map(), paths = new Map(), unitKeys = {}, summonLimits = {};
     // Primary codex rows first, so a short name always means the entry units.js shows.
     const rows = [...(data.units || [])].sort((a, b) => (b.codex_entry_kind === "primary") - (a.codex_entry_kind === "primary"));
     for (const u of rows) {
       const name = u.internal_name || String(u.id).split("/").pop().split(".")[0];
+      if(u.spawnable!==false && u.class_path)paths.set(u.class_path.toLowerCase(),{id:u.id,limit:Number(u.max_count)||100});
       if (!game.has(name)) {
         game.set(name, u.id);
         ids.set(String(u.id).toLowerCase(), name);
@@ -305,6 +312,7 @@ const RealRuntime = (() => {
     toGame = game;
     toShort = short;
     s.unitKeys = unitKeys;
+    lineupPaths=paths;
     s.summonLimits = summonLimits;
     selectionIds = ids;
     catalogSession = forSession;
@@ -515,6 +523,7 @@ const RealRuntime = (() => {
       // companion_passage*: whether the player walks through companions (companion_passage.lua).
       s.companionManagerRevision = v.companion_manager_revision == null ? null : num("companion_manager_revision");
       s.companionSquad = v.companion_squad_state ? { state: v.companion_squad_state, total: num("companion_squad_total"), revision: v.companion_squad_revision } : null;
+      s.companionGrabBlock = { supported: yes("companion_grab_block_supported"), on: yes("companion_grab_block") };
       s.companionPass = { supported: yes("companion_passage_supported"), on: yes("companion_passage") };
       Object.assign(s.companionStats, { supported: yes("companion_stats_supported"), mode: v.companion_stats_mode === "custom" ? "custom" : "game", customCount: num("companion_stats_count"),
         customized: num("companion_stats_customized"), failures: num("companion_stats_failures"), rejectedCount: num("companion_stats_rejected"),
@@ -638,7 +647,7 @@ const RealRuntime = (() => {
       solo: [s.game, s.neutral, s.down.neutral, s.spectator, s.spectatorPhase, s.freeCam],
       companionManager: [s.companionManagerRevision],
       arenaRoster: [s.game, s.arenaRosterSession, s.arenaRosterRevision],
-      companion: [s.game, s.companion, s.down.companion, s.companionFailures, s.immortal.supported, s.immortal.companion, s.companionExec.supported, s.companionExec.on, s.companionPass.on, s.companionMinionExec.on, s.companionSquad, { ...s.companionStats, values: undefined }],
+      companion: [s.game, s.companion, s.down.companion, s.companionFailures, s.immortal.supported, s.immortal.companion, s.companionExec.supported, s.companionExec.on, s.companionPass.on, s.companionGrabBlock?.on, s.companionGrabBlock?.supported, s.companionMinionExec.on, s.companionSquad, { ...s.companionStats, values: undefined }],
       match: [s.game, { ...s.statMatch, values: undefined }],
       diff: [s.game, s.difficulty, s.level.supported, s.level.mode, s.level.custom, s.level.cycle],
       fun: [s.game, s.fun, s.weather, s.weatherKeysSupported, WEATHER_KEYS.map(k => s.keys[k])],
@@ -666,7 +675,8 @@ const RealRuntime = (() => {
   }
 
   let pollTimer = null, polling = false;
-  const needsStatus = () => !document.hidden || waiters.size > 0;
+  let overlayOpen = false;
+  const needsStatus = () => !document.hidden || overlayOpen || waiters.size > 0;
   function schedulePoll(delay) {
     if (pollTimer !== null) clearTimeout(pollTimer);
     pollTimer = null;
@@ -709,7 +719,13 @@ const RealRuntime = (() => {
     if (["spawn", "queue_spawn", "hun_body_probe", "start", "toggle_spectator", "remove_arena_unit"].includes(action) && !ready()) throw fail("notInMap");
     if ((action === "toggle_camera" || action === "toggle_time_stop") && !s.freeCam && !ready()) throw fail("notInMap");
     let path = "/api/command", body;
-    if (action === "spawn" || action === "queue_spawn" || action === "select_unit") body = { action, unit_id: gameId(payload.unit_id), team: payload.team, count: payload.count };
+    if (action === "spawn" || action === "queue_spawn" || action === "select_unit") {
+      const exact=action==="spawn" && payload.class_path;
+      const id=exact?lineupUnit(exact)?.id:gameId(payload.unit_id);
+      if(!id)throw fail("unknownUnit");
+      body = { action, unit_id: id, team: payload.team, count: payload.count };
+      if (action === "spawn" && typeof payload.formation === "boolean") body.formation=payload.formation;
+    }
     else if (action === "configure_unit_key") {
       body = { action, unit_id: gameId(payload.unit_id), key_code: payload.code || 0, modifiers: payload.code ? payload.mods || 0 : 0 };
       if (payload.code && payload.team) Object.assign(body, { team: payload.team, count: payload.count });
@@ -735,7 +751,7 @@ const RealRuntime = (() => {
     else if (action === 'hun_body_probe') body = { action, team: payload.team, count: payload.count, profile_revision: payload.profile_revision };
     else if (action === "set_execution_camera" || action === "set_execution_appearance") body = { action, enabled: payload.enabled };
     else if (action === "set_companion_executions") body = { action, enabled: payload.enabled };
-    else if (action === "set_companion_passage") body = { action, enabled: payload.enabled };
+    else if (action === "set_companion_passage" || action === "set_companion_grab_block") body = { action, enabled: payload.enabled };
     else if (action === "set_companion_minion_executions") body = { action, enabled: payload.enabled };
     else if (action === "set_unit_rule") body = { action, unit_id: payload.unit, rule: payload.rule, value: payload.value };
     else if (action === "set_camera_track") { body = { action, framing: payload.framing, resume: payload.resume }; if (payload.target) body.unit_id = payload.target; }
@@ -900,6 +916,14 @@ const RealRuntime = (() => {
   return {
     demo: false,
     hasHost: !!webview,
+    appearance: webview ? {
+      load: () => host("loadSkin"), pick: () => host("pickSkin",{lang:document.documentElement.lang}),
+      clear: () => host("clearSkin"), overlay: async () => {
+        overlayOpen=true;schedulePoll(0);
+        try { await host("showOverlay",{lang:document.documentElement.lang}); }
+        catch(e){ overlayOpen=false;throw e; }
+      }
+    } : null,
     state: s,
     jobs,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -908,6 +932,7 @@ const RealRuntime = (() => {
     owned: () => owned,
     command,
     clearQueue,
+    lineupUnit,
     poolUnitId,
     poolUnitPath: id => toGame.get(id) || id,
     saveMonsterPools,

@@ -11,7 +11,7 @@ local ATTRIBUTES={'Health','Health_Min','Health_Max','Shachi','Shachi_Min','Shac
     'Health_Max_Lv1','Shachi_Max_Lv1','Attack_Lv1','ShachiAttack_Lv1','Resistance_Physical',
     'TakenReductionMultiplier_Physical','TakenVulnerabilityMultiplier_Physical','Resistance_Poise',
     'Resistance_ImpactShachi','Resistance_DefenceShachi'}
-local CONTEXT_TEXT={'map','levelMode','statsMode','defaultDifficulty','difficultyMode'}
+local CONTEXT_TEXT={'map','levelMode','statsMode','defaultDifficulty','difficultyMode','session','baselineUnit'}
 local LEVEL_TEXT={'levelSource','levelArea','levelMap','spawnLevelMode'}
 local LEVEL_NUMERIC={'requestedLevel','preparedLevel','originalLevel','levelBase','difficultyOffset','cycleBonus','levelReference','referenceCycle'}
 local DIFFICULTIES={Handicapped=true,Easy=true,Normal=true,Hard=true,Nightmare=true}
@@ -187,6 +187,10 @@ function Report.new(options)
         local report={schema=1,build=short(options.build),createdAt=(options.stamp or stamp)(),units={},
             counts={blue=0,red=0},truncated=false}
         for _,field in ipairs(CONTEXT_TEXT)do report[field]=short(context[field]) end
+        if report.statsMode=='custom' and type(context.customValues)=='table' then
+            report.customValues={}
+            for key,value in pairs(context.customValues)do if type(key)=='string' and finite(value) then report.customValues[key]=value end end
+        end
         local saveCycle=finite(context.saveCycle)
         if saveCycle and saveCycle>=0 and saveCycle%1==0 then report.saveCycle=saveCycle;report.saveNg=saveCycle+1 end
         if type(relay)=='table' then

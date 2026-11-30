@@ -84,7 +84,7 @@ local function log(msg)
     elseif not runLogWarning then runLogWarning=true;print(MOD..' 独立运行日志写入未确认；UE4SS日志仍保留\n') end
 end
 if hookRegistry then hookRegistry.log=log end
-local BUILD = "v0.40.26"
+local BUILD = "v0.40.27"
 SpawnPolicy.loadTrials(Config.RuntimePath..'/spawn-trials.tsv',log)
 SpawnPolicy.enableAllCatalog()
 log('[SpawnPolicy] 用户开启全部目录尝试召唤；总量不设上限；运行时检查Actor继承和对象有效性')
@@ -1637,6 +1637,7 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=function(actor)retur
         end
         -- Companions get the official follow state, the player's faction and a friendly relation before their AI starts.
         if team=='companion' and companions then
+            if arenaSupport.companionGrabBlock then arenaSupport.companionGrabBlock:prepare() end
             local prepared,prepareError=pcall(function()return companions:prepare(actor,unitPath)end)
             if require('companion_profile').phase(unitPath) and (not prepared or not prepareError or not prepareError.ok) then
                 return false,'沐小葵的阵营、友好关系或跟随状态未确认'
@@ -2000,7 +2001,8 @@ arenaSupport.matchReport=require('match_report').new({path=Config.RuntimePath,bu
         end
         local difficulty=spawnDifficulty and spawnDifficulty:status() or {}
         return {map=map,saveCycle=GameCycle(),levelMode=homeLevels:status().mode,
-            statsMode=statMatch and statMatch.mode,defaultDifficulty=difficulty.game,difficultyMode=difficulty.level}
+            session=runtimeSession:status().game_session,baselineUnit=statMatch and statMatch.baseline and statMatch.baseline.unit,
+            customValues=statMatch and statMatch.custom,statsMode=statMatch and statMatch.mode,defaultDifficulty=difficulty.game,difficultyMode=difficulty.level}
     end,
     difficultyOf=function(actor)return spawnDifficulty and spawnDifficulty:levelOf(actor)end,
     storyLinkOf=function(actor)return arenaSupport.menghuaPhase:storyLink(actor)end})
@@ -2211,7 +2213,7 @@ bossStages=BossStages.new({log=log,location=GetLocation,isDestroying=actorIsDest
     end,
     destroy=function(actor)checked(actor);actor:K2_DestroyActor()end})
 local grabStudy=Config.EnableGrabStudy and GrabStudy.new({path=Config.RuntimePath,log=log,ready=function()return runtimeSession:status().game_ready==true end}) or nil
-arenaGrabs=ArenaGrabs.new({path=Config.RuntimePath,log=log,hp=GetHP,world=GetCurrentWorld,player=GetPlayerPawn,inGameThread=IsInGameThread,ready=function()return runtimeSession:status().game_ready==true end,
+arenaGrabs=ArenaGrabs.new({companionGrabsBlocked=function()return arenaSupport.companionGrabBlock and arenaSupport.companionGrabBlock.on end,path=Config.RuntimePath,log=log,hp=GetHP,world=GetCurrentWorld,player=GetPlayerPawn,inGameThread=IsInGameThread,ready=function()return runtimeSession:status().game_ready==true end,
     isHun=function(actor)return arenaSupport.hunBody~=nil and arenaSupport.hunBody:owns(actor)end})
 -- Sends a unit that left combat back at its opponent: hatred entry and ForceIntoCombat. The faction
 -- relation and blackboard target written by ForceAttack at the start still hold.
@@ -2697,6 +2699,8 @@ executionCamera=ExecutionCamera.new({log=log,path=Config.RuntimePath,getControll
     getWorld=GetCurrentWorld,getPlayer=GetPlayerPawn,freeCamera=freeCamera})
 arenaSupport.companionExecutions=require('companion_executions').new({log=log,path=Config.RuntimePath})
 -- 玩家可以穿过随从 (companion_passage.lua): companions' capsules ignore the player's collision channel.
+arenaSupport.companionGrabBlock=require('companion_grabs').new({path=Config.RuntimePath,log=log,world=GetCurrentWorld,
+    now=GameSeconds,player=GetPlayerPawn,hp=GetHP,members=function()return arena:members()end})
 arenaSupport.companionPassage=require('companion_passage').new({log=log,path=Config.RuntimePath,members=ArenaMembers,player=GetPlayerPawn,
     mount=function(actor)return UEObserve.field(UEObserve.field(actor,'BP_SGameDriverComponent'),'DrivingVehicle')end})
 -- What a unit's card says (unit_rules.lua), and 琴女's 虚化, which nothing an NPC does can break (phantom_break.lua).
@@ -2848,7 +2852,7 @@ arenaSupport.guillotine=Config.EnableNPCGrabs and require('arena_guillotine').ne
     immune=arenaSupport.hunImmune,
     opponentOf=function(key)return arena:opponentOf(key)end,
     companionOpponent=function(actor,castTarget,castName)
-        if not freeCamera:isFrozen() then return arenaSupport:skillOpponent(actor,'companion',castTarget,castName) end
+        if not arenaSupport.companionGrabBlock.on and not freeCamera:isFrozen() then return arenaSupport:skillOpponent(actor,'companion',castTarget,castName) end
     end,
     mapVictim=function(actor)
         local key=UEObserve.key(actor)
@@ -3019,6 +3023,7 @@ local function supportSteps(self)
         end
     end)
     step('companions',function()companions:tick()end)
+    step('companionGrabs',function()self.companionGrabBlock:tick(tickMembers)end)
     step('companionPassage',function()self.companionPassage:tick()end)
     step('fun',function()funFeatures:tick()end)
     step('freeCamera',function()freeCamera:recover()end)
@@ -3197,6 +3202,7 @@ if ModRef then
         stop('grabProbe',arenaSupport.grabProbe)
         stop('weather',arenaSupport.weather,restoreNative)
         stop('companionManager',arenaSupport.companionManager,restoreNative)
+        stop('companionGrabs',arenaSupport.companionGrabBlock,restoreNative)
         stop('companionPassage',arenaSupport.companionPassage,restoreNative)
         stop('entourage',arenaSupport.entourage,restoreNative)
         stop('swordFormation',arenaSupport.swordFormation,restoreNative)
