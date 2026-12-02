@@ -96,7 +96,8 @@ function Report.new(options)
     local formula=Formula.new({})
     local savedMeta=setmetatable({},{__mode='k'})
     local self={}
-    local latest
+    local latest,pending
+    local clock=options.clock or os.clock
     local function info(actor)
         local row=savedMeta[actor]
         if not row then row={key=U.key(actor)};savedMeta[actor]=row end
@@ -126,14 +127,29 @@ function Report.new(options)
             if not row.key or not keys[row.key] then savedMeta[actor]=nil end
         end
     end
+    local function persist(job)
+        local ok,written=pcall(options.write or Files.write,options.path..'/match-report.json',job.data)
+        local saved=ok and written==true
+        if pending~=job then return false end
+        if options.log and (not job.due or saved) then
+            options.log('[MatchReport] '..job.label..'记录 '..job.units..' 条；写入读回='..tostring(saved))
+        end
+        if saved then pending=nil
+        else
+            job.delay=math.min(8,(job.delay or .5)*2)
+            job.due=clock()+job.delay
+        end
+        return saved
+    end
     local function write(report)
         local data=json(report)..'\n'
+        pending=nil
         if #data>MAX_BYTES then return false end
-        local ok,written=pcall(options.write or Files.write,options.path..'/match-report.json',data)
-        if options.log then
-            options.log('[MatchReport] '..(report.result and '收尾' or '开战')..'记录 '..#report.units..' 条；写入读回='..tostring(ok and written==true))
-        end
-        return ok and written==true
+        pending={data=data,units=#report.units,label=report.result and '收尾' or '开战'}
+        return persist(pending)
+    end
+    function self:retryWrite()
+        if pending and pending.due and clock()>=pending.due then return persist(pending) end
     end
     local function statsFor(actor)
         local result={}
@@ -182,7 +198,7 @@ function Report.new(options)
         return row
     end
     function self:capture(members,relay)
-        latest=nil
+        latest,pending=nil,nil
         local context=options.context and options.context() or {}
         local report={schema=1,build=short(options.build),createdAt=(options.stamp or stamp)(),units={},
             counts={blue=0,red=0},truncated=false}

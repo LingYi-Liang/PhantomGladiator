@@ -44,6 +44,70 @@ function harness(handler, lang = 'zh') {
 }
 
 (async () => {
+  if (!only || only === 'catalogIdentity') {
+    let online=false, generation=1, reads=0, value=1;
+    const delayed=deferred();
+    const h=harness(path=>{
+      if(path==='/api/status') {
+        const reply=status(); reply.game.online=online; reply.catalog_revision=generation;
+        reply.game.values.current_unit='/Game/BP_Test.BP_Test_C';
+        reply.game.values.current_team='blue'; reply.game.values.current_count='1';
+        return Promise.resolve(response(reply));
+      }
+      if(path==='/api/catalog') {
+        reads++;
+        if(generation===2)return delayed.promise;
+        const data=catalog(65);
+        data.units[0].class_path=data.units[0].id; data.units[0].max_count=value;
+        return Promise.resolve(response(data));
+      }
+      return Promise.resolve(response({}));
+    });
+    await flush(); online=true; await h.advance(500);
+    assert.equal(h.rt.state.synced?.unit_id,'BP_Test','reconnecting with the same session must restore catalog eligibility');
+    value=4; generation=2; await h.advance(500);
+    assert.equal(h.rt.lineupUnit('/Game/BP_Test.BP_Test_C'),null,'stale saved-lineup paths must not be usable during replacement');
+    const data=catalog(66); data.units[0].class_path=data.units[0].id;data.units[0].max_count=value;
+    delayed.resolve(response(data)); await flush();
+    assert.equal(h.rt.state.summonLimits.BP_Test,4);
+    await h.advance(1000); assert.equal(reads,3,'unchanged content must not reload');
+  }
+  if (!only || only === 'duplicateKey') {
+    const primary=catalog(65).units[0], duplicate={...primary,id:'/Other/BP_Test.BP_Test_C',codex_entry_kind:'secondary',unit_shortcut:{key_code:66}};
+    const h=harness(path=>Promise.resolve(response(path==='/api/status'?status():path==='/api/catalog'?{units:[duplicate,primary]}:{})));
+    await flush();
+    assert.equal(h.rt.poolUnitPath('BP_Test'),primary.id);
+    assert.equal(h.rt.state.unitKeys.BP_Test?.code,65,'card shortcut must belong to the exact unit the card summons');
+  }
+  if (!only || only === 'queueTotal') {
+    const h=harness(path=>{
+      if(path!=='/api/status')return Promise.resolve(response({}));
+      const r=status(); r.waiting_commands={count:125,oldest_created:900};
+      r.queue=Array.from({length:100},(_,i)=>({id:i+26,action:'start',status:'queued',created:1000}));
+      return Promise.resolve(response(r));
+    });
+    await flush();
+    assert.equal(h.rt.state.queue.count,125);assert.equal(h.rt.state.queue.since,900000);assert(h.rt.state.queue.stuck);
+  }
+  if (!only || only === 'winner') {
+    let values = {arena_battle_active:'true', blue_count:'1', red_count:'1', arena_winner:'pending'};
+    const h = harness(path => {
+      if (path === '/api/status') {
+        const reply = status(); Object.assign(reply.game.values, values);
+        return Promise.resolve(response(reply));
+      }
+      return Promise.resolve(response(path === '/api/catalog' ? catalog(65) : {}));
+    });
+    await flush();
+    const winners = [];
+    h.rt.subscribe(event => { if (event.type === 'fightEnd') winners.push(event.winner); });
+    values = {...values, blue_count:'0', red_count:'0', arena_unreadable_count:'1'};
+    await h.advance(500);
+    assert.equal(h.rt.state.fight, 'fighting'); assert.equal(h.rt.state.winner, '');
+    values = {...values, blue_count:'1', arena_unreadable_count:'0', arena_winner:'blue'};
+    await h.advance(500); await h.advance(500);
+    assert.equal(h.rt.state.fight, 'ended'); assert.deepEqual(winners, ['blue']);
+  }
   if (!only || only === 'selection') {
     const late = deferred(), sent = [];
     let confirm = true, selection = null;

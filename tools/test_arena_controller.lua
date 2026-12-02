@@ -867,6 +867,24 @@ do
     local default=f.arena:spawn(TAMER,'blue',1)
     assert(party.ok and party.spawned_count==1 and party.escort_count==6 and solo.escort_count==0 and default.escort_count==0)
 end
+do
+    local doctor='/PBZCombatAsset/ActorData/Mobs/058_MadDoctor/BP_Monster_Maddoctor_Elite.BP_Monster_Maddoctor_Elite_C'
+    local t,failed,abortTries=0,true,0
+    local f=escortFixture({now=function()return t end,
+        formationEnabled=function(path)return path==doctor end,retireFormation=function(path)return path==doctor end,
+        escortsFor=function(_,on)if on then return {{path=DOG,count=9,formation=true}} end end,
+        prepareFormation=function()return true end,formationReady=function()return true end,
+        formationActivated=function()return not failed,'祭品 3 未确认'end,
+        abortFormation=function()abortTries=abortTries+1;return abortTries>=2 end})
+    assert(f.arena:spawn(TAMER,'blue',1).ok)
+    local saved=f.actors[1]
+    local result=f.arena:spawn(doctor,'red',1)
+    assert(not result.ok and result.activated_count==10 and f.arena:status().state=='cleanup_pending',result.message)
+    assert(not f.arena:start().ok);t=1;f.arena:tickDefeatedFormations()
+    assert(#f.arena:members()==1 and f.arena:members()[1].actor==saved and saved.alive)
+    failed=false;assert(f.arena:spawn(doctor,'red',1).ok and f.arena:start().ok)
+    print('PASS delayed ritual rollback preserves existing side and allows clean resummon with nine attendants')
+end
 local pack=escortFixture()
 local packResult=pack.arena:spawn(TAMER,'red',1)
 assert(packResult.ok and packResult.spawned_count==1 and packResult.escort_count==2 and packResult.failure_count==0,packResult.message)
@@ -1350,4 +1368,41 @@ do
     assert(#results==1 and results[1].winner=='blue' and results[1].seconds==6)
     assert(f.arena:stop().ok and #results==1)
     print('PASS single pre-attack roster snapshot and verified result')
+end
+do
+    local now,results=0,{}
+    local f=fixture({now=function()return now end,onMatchSnapshot=function()end,
+        onMatchEnded=function(row)results[#results+1]=row end})
+    assert(f.arena:spawn(nil,'blue',1).ok and f.arena:spawn(nil,'red',1).ok and f.arena:start().ok)
+    f.arena:status();f.actors[1].hp=0
+    f.options.hp=function(a)return a.hp end
+    now=2;local pending=f.arena:status()
+    assert(pending.red_unreadable==1 and not pending.winner and not pending.roster_editable and #results==0)
+    f.actors[2].hp=35;now=3
+    assert(f.arena:status().winner=='red' and #results==1 and results[1].redAlive==1)
+    assert(f.arena:stop().ok and #results==1)
+end
+for _,route in ipairs({'stop','remove','resolve','companion','neutral'})do
+    local writes=0
+    local f=fixture({summonAdopted=function()writes=writes+1 end})
+    local side=(route=='companion' or route=='neutral') and route or 'red'
+    assert(f.arena:spawn(nil,side,1).ok)
+    local owner=f.actors[1]
+    local child={alive=true,name='story helper',hp=100}
+    local function adopt(mode)return f.arena:adoptSummon(child,owner,'/Catalog/BP_Helper.BP_Helper_C','fixture',mode)end
+    assert(adopt('pending').ok and adopt('pending').ok and writes==0 and #f.arena:members()==1)
+    assert(f.arena:status().owned_records==2 and #f.synced()==1)
+    if route=='remove' then assert(f.arena:removeRosterUnit(f.arena:status(true).roster[1].id).ok)
+    elseif route=='companion' then
+        assert(f.arena:stop().ok and owner.alive and child.alive)
+        assert(f.arena:clearCompanions().ok)
+    elseif route=='neutral' then assert(f.arena:clearNeutral().ok)
+    else
+        if route=='resolve' then
+            local r=adopt('opposing');assert(r.ok and r.team=='blue' and r.aid and writes==1)
+            assert(adopt('opposing').existing and writes==1 and f.arena:status().aid_count==1)
+        end
+        assert(f.arena:stop().ok)
+    end
+    assert(not owner.alive and not child.alive)
 end

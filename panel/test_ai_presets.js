@@ -24,6 +24,10 @@ vm.runInContext(part("  const AI_GROUPS =", "  function renderAi()") +
 
 async function check() {
   const fields = context.window.PG_AI_PARAMS;
+  const swing = fields.find(field => field.name === "玩家开始近战攻击-格挡权重");
+  assert.match(swing.label.zh, /玩家/);
+  assert.match(swing.label.en, /player/i);
+  assert(!swing.tip.en.includes("0 means never"), "a branch weight cannot disable blocking in other branches");
   i18n.set("zh");
   context.aiDialog();
   assert.equal(ui.aiDraft["立回-近距离闪避权重"], "0", "opening an old manual save must not change it");

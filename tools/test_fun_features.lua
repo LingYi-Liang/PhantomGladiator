@@ -74,6 +74,27 @@ end
 
 -- Settings: saved with readback; a failed save keeps the old value; unknown features are refused.
 do
+    local h=harness();local fun=h.new();local reads=0
+    h.members={}
+    for i=1,64 do
+        local actor=object({},'Ordinary')
+        function actor:GetAddress()reads=reads+1;return i end
+        h.members[i]={actor=actor}
+    end
+    for _=1,120 do fun:tick() end
+    local disabled=reads;reads=0
+    assert(fun:set('SHACHI','ON').ok)
+    for _=1,120 do fun:tick() end
+    local crowded=reads
+    -- Only the unit-hit diagnostic uses the raw player Shachi value on these frames.
+    local attr=h.pawn.AttributeSetBase;attr.Shachi=nil
+    local shachiReads=0
+    setmetatable(attr,{__index=function(_,field)if field=='Shachi' then shachiReads=shachiReads+1;return h.shachi end end})
+    for _=1,3600 do h.frame() end
+    print('MEASURE fun: 64 actors x 120 ticks, identity reads off='..disabled..' on='..crowded..'; 3600 frames raw Shachi reads='..shachiReads)
+    assert(disabled==0 and crowded<=5*120 and shachiReads==0,'inactive or over-cap diagnostics still read the roster or player')
+end
+do
     local h=harness()
     local fun=h.new()
     assert(not fun:status().shachi and not fun:status().deflect)
@@ -133,6 +154,14 @@ do
 end
 
 -- Auto deflect: one press per announced hit, at half the perfect window before it, read back.
+do
+    local h=harness();local fun=h.new()
+    assert(fun:set('DEFLECT','ON').ok);fun:tick()
+    local old=h.loops[1];assert(fun:set('DEFLECT','OFF').ok and fun:set('DEFLECT','ON').ok)
+    fun:tick();h.frames[71]={HitGameTime=100.04,IsDodge=false,IsHit=false}
+    old();assert(#h.injected==0,'a late callback from a previous activation still injected player input')
+    h.frame();assert(#h.injected==1 and h.injected[1]=='DEFLECT')
+end
 do
     local h=harness()
     local fun=h.new()

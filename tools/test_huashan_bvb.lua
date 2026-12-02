@@ -47,6 +47,9 @@ local opts={catalog=catalog,log=function()end,canSpawn=function()return true end
     onAssigned=function(a,target)f:assigned(a,target)end,
     restore=function()return true end,destroy=function(a)a:K2_DestroyActor()end}
 local arena=Arena.new(opts)
+if arg[1]=='startup-fixture' then
+    return {engine=h,manager=f,arena=arena,options=opts,blue=blue,red=red,tick=tick,enable=function(value)enabled=value end}
+end
 local first=arena:spawn(blue,'blue',1);assert(first.ok and first.escort_count==6,first.message)
 assert(arena:spawn(blue,'blue',1).ok)
 assert(arena:spawn(red,'red',1).ok)

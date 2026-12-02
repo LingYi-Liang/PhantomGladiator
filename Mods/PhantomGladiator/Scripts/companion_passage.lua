@@ -7,6 +7,7 @@
 -- switch going off and the mod unloading on the game thread put the recorded response back and read it again.
 -- The same call on a capsule (SetCollisionResponseToChannel) is what the free camera's hold uses on the player's.
 local U=require('ue_observe')
+local Files=require('companion_profile')
 local Passage={}
 local HEADER='CompanionPassageV1'
 local IGNORE=0            -- ECollisionResponse: Ignore 0, Overlap 1, Block 2
@@ -28,14 +29,10 @@ function Passage.new(options)
     local records={}      -- capsule address -> {capsule, name, channel, old}
     local lines,noChannel=0,false
     local function say(text)if lines<LINES then lines=lines+1;log('[CompanionPassage] '..text)end end
-    local function readFile()
-        local f=fs.open(file,'r');if not f then return nil end
-        local value=f:read('*a');f:close();return value
+    local function decode(text)
+        return text and text:match('^'..HEADER..'\ton=([01])\r?\n?$')
     end
-    do
-        local saved=readFile()
-        if type(saved)=='string' and saved:sub(1,#HEADER+1)==HEADER..'\t' then self.on=saved:find('\ton=1',1,true)~=nil end
-    end
+    self.on=(decode(Files.read(file,128,fs)) or decode(Files.read(file..'.bak',128,fs)))~='0'
     local function responseOf(capsule,channel)
         local ok,value=call(capsule,'GetCollisionResponseToChannel',channel)
         return ok and tonumber(value) or nil
@@ -52,8 +49,9 @@ function Passage.new(options)
         if not force and r.operation=='restore' and clock()<r.retryAt then return false end
         local _,owner=call(r.capsule,'GetOwner')
         local name=nameOf(owner)
-        if not name then retry(r,'restore');return false end
-        if name~=r.name or U.key(owner)~=r.ownerKey then records[key]=nil;return true end
+        local ownerKey=U.key(owner)
+        if (name and name~=r.name) or (ownerKey and ownerKey~=r.ownerKey) then records[key]=nil;return true end
+        if not name or not ownerKey then retry(r,'restore');return false end
         local current=responseOf(r.capsule,r.channel)
         if current==nil then retry(r,'restore');return false end
         if current~=IGNORE then records[key]=nil;return true end
@@ -106,10 +104,7 @@ function Passage.new(options)
         if value~='ON' and value~='OFF' then return {ok=false,message='穿过随从开关只接受 ON 或 OFF',spawned_count=0} end
         local wanted=value=='ON'
         local text=HEADER..'\ton='..(wanted and '1' or '0')..'\n'
-        local f=fs.open(file,'w')
-        local wrote=f and f:write(text)
-        local closed=f and f:close()
-        local saved=f~=nil and wrote~=nil and wrote~=false and closed==true and readFile()==text
+        local saved=Files.write(file,text,fs,options.os,decode)
         if saved then
             self.on=wanted
             if not wanted then restoreAll('开关关闭',true)end

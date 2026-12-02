@@ -30,26 +30,40 @@ function P.decode(text)
     end
     if i==#P.fields then return p end
 end
-function P.read(file,limit)
-    local f=io.open(file,'rb');if not f then return end
+function P.read(file,limit,fs)
+    local f=(fs or io).open(file,'rb');if not f then return end
     limit=limit or 512
     local data,err=f:read(limit+1);f:close()
     if not err and (not data or #data<=limit) then return data or '' end
 end
 -- Preserve the last verified file over Windows rename and power-loss failures.
-function P.write(file,data)
+function P.write(file,data,fs,ops,validPrevious)
+    fs,ops=fs or io,ops or os
     local temp,backup=file..'.tmp',file..'.bak'
-    local f=io.open(temp,'wb');if not f then return false end
+    local f=fs.open(temp,'wb');if not f then return false end
     local written=f:write(data);local closed=f:close()
-    if not written or not closed or P.read(temp,#data)~=data then return false end
-    local previous=io.open(file,'rb')
+    if not written or not closed or P.read(temp,#data,fs)~=data then return false end
+    local previous=fs.open(file,'rb')
+    local displaced=backup
     if previous then
-        previous:close()
-        os.remove(backup)
-        if not os.rename(file,backup) then return false end
+        if validPrevious then
+            local prior,err=previous:read(513)
+            local closed=previous:close()
+            if err or not closed then return false end
+            -- If startup fell back to .bak, a malformed primary must never replace that backup.
+            if not validPrevious(prior or '') then displaced=file..'.invalid.tmp' end
+        else previous:close() end
+        ops.remove(displaced)
+        if not ops.rename(file,displaced) then return false end
     end
-    if os.rename(temp,file) and P.read(file,#data)==data then return true end
-    if previous then os.remove(file);os.rename(backup,file) end
+    if ops.rename(temp,file) then
+        if P.read(file,#data,fs)==data then
+            if validPrevious then ops.remove(file..'.invalid.tmp') end
+            return true
+        end
+        ops.remove(file)
+    end
+    if previous then ops.rename(displaced,file) end
     return false
 end
 return P

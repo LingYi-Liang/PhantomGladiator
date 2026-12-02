@@ -28,6 +28,7 @@ function Arena.new(options)
     local catalog = options.catalog
     local units, selected, team, count = {}, nil, "blue", 1
     local corpseGroups,lastCorpseCheck={},nil
+    local failedFormation
     local rosterRevision,indexRevision=0,-1
     local rosterSerial=0
     local rosterOrdinals={blue={},red={}}
@@ -118,6 +119,17 @@ function Arena.new(options)
         end
         return tostring(actor)
     end
+    local function knownName(actor)
+        if live(actor)~=true then return nil end
+        local ok,name=invoke('name',actor)
+        if ok and type(name)=='string' and name~='' and name~='nil' and not name:lower():match('^unknown%(') then return name end
+    end
+    local function pendingIdentity(unit)
+        if not unit.pendingOwner then return true end
+        local key,name=actor_key(unit.actor),knownName(unit.actor)
+        if (key and key~=unit.key) or (name and name~=unit.pendingName) then return false end
+        if key and name then return true end
+    end
 
     local function health(actor)
         if live(actor) ~= true then return "unknown" end
@@ -166,7 +178,8 @@ function Arena.new(options)
     local function dormant(unit)
         if not unit.summoner or not options.dormant then return false end
         local ok,hidden=invoke('dormant',unit.actor)
-        return ok and hidden==true
+        if ok and type(hidden)=='boolean' then unit.reserveUnknown=nil;return hidden end
+        unit.reserveUnknown=true
     end
     -- Stands are invulnerable skill participants, not independent combatants. Their type survives a fade.
     local function stand(unit)
@@ -206,13 +219,13 @@ function Arena.new(options)
     end
     -- In the fight as a body: what a skill asking for "the player" may be given, out of reach or not.
     local function fighting(unit)
-        return unit and not unit.awaitingFaction and not stand(unit) and not dormant(unit) and alive_readback(unit)==true
+        return unit and not unit.awaitingFaction and not stand(unit) and dormant(unit)==false and alive_readback(unit)==true
     end
     -- And what a unit may be sent at.
     local function targetable(unit)
         return fighting(unit) and not untargetable(unit)
     end
-    local function unit_by_key(key)
+    local function roster_by_key(key)
         if not key then return nil end
         if indexRevision~=rosterRevision then
             byKey,unkeyed={},{}
@@ -238,6 +251,10 @@ function Arena.new(options)
         end
         return byKey[key]
     end
+    local function unit_by_key(key)
+        local unit=roster_by_key(key)
+        if unit and not unit.pendingOwner then return unit end
+    end
 
     local function notify_units()
         rosterRevision=rosterRevision+1
@@ -250,9 +267,9 @@ function Arena.new(options)
                 local rows=corpseGroups[group] or {}
                 rows[#rows+1]=unit;corpseGroups[group]=rows
             end
-            if options.onUnitsChanged then
+            if options.onUnitsChanged and not unit.pendingOwner then
                 copy[#copy+1]={actor=unit.actor,team=unit.team,class_path=unit.class_path,formation=unit.formation,
-                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true,stand=unit.stand==true,reserve=unit.dormant==true}
+                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true,stand=unit.stand==true,reserve=unit.dormant==true or unit.reserveUnknown==true}
             end
         end
         if not options.onUnitsChanged then return true end
@@ -262,9 +279,10 @@ function Arena.new(options)
     end
 
     -- Companions follow the player and are dismissed on their own; cleanup state is about the rest.
+    local function cleanupTeam(unit)return unit.pendingOwner and unit.pendingOwner.team or unit.team end
     local function arena_records()
         local n=0
-        for _,unit in ipairs(units) do if unit.team~='companion' then n=n+1 end end
+        for _,unit in ipairs(units) do if cleanupTeam(unit)~='companion' then n=n+1 end end
         return n
     end
 
@@ -273,6 +291,7 @@ function Arena.new(options)
         for i, unit in ipairs(units) do
             -- 有效性读回未知时保留所有权，不能把回调错误当作已销毁。
             local gone,proof=removed(unit.actor)
+            if gone==false and unit.pendingOwner and pendingIdentity(unit)==false then gone,proof=true,'待定召唤物身份已更换' end
             if gone==true then
                 if not kept then
                     kept={};for j=1,i-1 do kept[#kept+1]=units[j] end
@@ -283,7 +302,7 @@ function Arena.new(options)
         if changed then
             units = kept
             notify_units()
-            if arena_records()==0 and state=="cleanup_pending" then
+            if not failedFormation and arena_records()==0 and state=="cleanup_pending" then
                 state=lastRestoreConfirmed and "idle" or "restore_pending"
                 message=lastRestoreConfirmed and "清理已读回完成" or "参赛者已清理，部分恢复仍待确认"
                 log(message)
@@ -374,13 +393,13 @@ function Arena.new(options)
     local function memberRow(unit,isStand)
         return {actor=unit.actor,team=unit.team,class_path=unit.class_path,dual=unit.companionSpec~=nil,formation=unit.formation,
             formationGroup=unit.formationGroup,summoner=unit.summoner,stand=isStand,
-            reserve=unit.dormant==true or isStand,untargetable=unit.untargetable==true,aid=unit.aid==true}
+            reserve=unit.dormant==true or unit.reserveUnknown==true or isStand,untargetable=unit.untargetable==true,aid=unit.aid==true}
     end
     function instance:members()
         prune()
         local copy={}
         for _,unit in ipairs(units) do
-            copy[#copy+1]=memberRow(unit,stand(unit))
+            if not unit.pendingOwner then copy[#copy+1]=memberRow(unit,stand(unit)) end
         end
         return copy
     end
@@ -410,17 +429,35 @@ function Arena.new(options)
     function instance:adoptSummon(actor,parent,classPath,evidence,side)
         local childKey,parentKey=actor_key(actor),actor_key(parent)
         if not childKey or not parentKey or childKey==parentKey then return {ok=false,message='召唤关系对象无效'} end
-        local owner
-        for _,unit in ipairs(units) do
-            local key=actor_key(unit.actor)
-            if key==childKey then return {ok=true,existing=true} end
-            if key==parentKey then owner=unit end
+        local pending=roster_by_key(childKey)
+        if pending and not pending.pendingOwner then
+            if actor_key(pending.actor)==childKey then return {ok=true,existing=true} end
+            return {ok=false,message='召唤物登记身份未确认'}
         end
-        if not owner then return {ok=false,message='召唤者不在本擂台，未接管单位'} end
+        local owner=unit_by_key(parentKey)
+        if not owner or actor_key(owner.actor)~=parentKey then return {ok=false,message='召唤者不在本擂台，未接管单位'} end
+        if pending and (pending.pendingOwner~=owner or pending.class_path~=classPath or pendingIdentity(pending)~=true) then
+            return {ok=false,message='待定召唤物归属变化，暂缓分队'}
+        end
+        if side=='pending' then
+            if not pending then
+                -- Tracked for the owner's cleanup only. Discovery can still see new native allegiance evidence.
+                local name=knownName(actor)
+                if not name then return {ok=false,message='剧情帮手身份未读回，稍后重新核对'} end
+                local row={actor=actor,team=owner.team,summoner=owner.actor,class_path=classPath,pendingOwner=owner,pendingName=name,key=childKey}
+                registerRoster(row,owner.rosterWorld,owner)
+                row.team='pending';units[#units+1]=row
+                byKey[childKey]=row
+                log('剧情帮手已登记供清场，等待原版交战阵营 '..row.pendingName)
+            end
+            return {ok=true,pending=true}
+        end
         local team,aid=owner.team,nil
         if side=='opposing' and (owner.team=='blue' or owner.team=='red') then team=owner.team=='blue' and 'red' or 'blue';aid=true end
-        local unit={actor=actor,team=team,class_path=classPath,slot=next_slot(team),summoner=owner.actor,needsJoin=true,aid=aid}
-        units[#units+1]=unit
+        local unit=pending or {actor=actor,class_path=classPath,summoner=owner.actor}
+        unit.team,unit.slot,unit.needsJoin,unit.aid=team,next_slot(team),true,aid
+        unit.pendingOwner,unit.pendingName=nil,nil
+        if not pending then units[#units+1]=unit end
         if not aid and owner.formationGroup and owner.formationGroup.sharedHealthAnchor then
             unit.formationGroup=owner.formationGroup
             unit.formationName=actor_name(actor)
@@ -508,11 +545,28 @@ function Arena.new(options)
         if not fighting(unit) or not targetable(target) then return false end
         local previous=unit_by_key(unit.assignedKey)
         if previous~=target and keep_opponent(previous,true) then return false end
-        if action_busy(unit)then unit.attackPending=true;return false end
+        local occupied,why=action_busy(unit)
+        local opening=occupied and why=='perform' and options.openLengTu and unit.class_path==options.lengTuClass
+            and not unit.summoner and not unit.assignedTarget and not unit.intentWaiting
+        if occupied and not opening then unit.attackPending=true;return false end
         if not resume_intent(unit)then return false end
-        if battleActive~=started or busy~=locked or revision~=rosterRevision or not fighting(unit)or not targetable(target)or action_busy(unit)then return false end
+        if battleActive~=started or busy~=locked or revision~=rosterRevision or not fighting(unit)or not targetable(target)
+            or not opening and action_busy(unit) then return false end
         if keep_opponent(target,true) or (previous~=target and keep_opponent(previous,true)) then return false end
-        local called,verified=invoke('forceAttack',unit.actor,target.actor)
+        local called,verified
+        if opening then
+            local function current(afterRequest)
+                if battleActive~=started or busy~=locked or revision~=rosterRevision or unit.team==target.team
+                    or not fighting(unit) or not targetable(target) or phase_busy(unit) or keep_opponent(target,true) then return false end
+                if afterRequest then return true end
+                -- The seven dormant stand-ins do not constitute an active P1 wave.
+                for _,member in ipairs(units)do
+                    if member.summoner==unit.actor and not member.aid and targetable(member) then return false end
+                end
+                local _,reason=action_busy(unit);return reason=='perform'
+            end
+            called,verified=invoke('openLengTu',unit.actor,target.actor,current)
+        else called,verified=invoke('forceAttack',unit.actor,target.actor) end
         if revision~=rosterRevision then return false end
         local confirmed=called and verified==true
         if confirmed then
@@ -568,7 +622,7 @@ function Arena.new(options)
         for _,unit in ipairs(units) do
             if unit.key==key and (unit.team=='blue' or unit.team=='red') then
                 if phase_busy(unit) or unit.phaseHeld then return false end
-                if stand(unit) or dormant(unit) or alive_readback(unit)~=true then return false end
+                if stand(unit) or dormant(unit)~=false or alive_readback(unit)~=true then return false end
                 local target=unit_by_key(unit.assignedKey)
                 if keep_opponent(unit,true) then return false end
                 if keep_opponent(target,true) then
@@ -600,7 +654,7 @@ function Arena.new(options)
     -- unit's fallback is the player it goes to the unit's opponent, or is cleared with no opponent in reach; any other
     -- value is left alone (options.holdTarget).
     local function hold_target(unit,why)
-        if not options.holdTarget or stand(unit) or dormant(unit) then return end
+        if not options.holdTarget or stand(unit) or dormant(unit)~=false then return end
         if phase_busy(unit) or unit.phaseHeld then return end
         local target=unit.assignedTarget
         if target and not targetable(unit_by_key(unit.assignedKey)) then target=nil end
@@ -609,7 +663,7 @@ function Arena.new(options)
     -- A lock (what its skills aim at) on a unit nobody is sent at goes to its opponent, or is dropped with none in reach
     -- (options.releaseLock, lock_release.lua): a lock taken before her summons came stayed on 冷荼.
     local function release_lock(unit)
-        if not options.releaseLock or stand(unit) or dormant(unit) then return end
+        if not options.releaseLock or stand(unit) or dormant(unit)~=false then return end
         if phase_busy(unit) or unit.phaseHeld then return end
         local target=unit.assignedTarget
         if target and not targetable(unit_by_key(unit.assignedKey)) then target=nil end
@@ -758,7 +812,51 @@ function Arena.new(options)
     end
 
     -- Keep the original resurrection window. Only a whole, finally defeated summoned party is retired.
+    local function recoverFailedFormation(now)
+        local job=failedFormation
+        if not job or (now>=job.lastAt and now<job.retryAt) then return end
+        job.lastAt=now
+        job.delay=math.min(4,job.delay*2);job.retryAt=now+job.delay
+        local _,player=invoke('getPlayer')
+        local got,world=invoke('getWorld',player)
+        local key=got and actor_key(world)
+        if not key then return end
+        local original=job.world or actor_key(job.worldRef)
+        if not original then return end
+        local called,detached=invoke('abortFormation',job.token)
+        if not called or detached~=true then return end
+        local remaining={}
+        for _,unit in ipairs(units)do if unit.formationGroup==job.token then remaining[unit]=true end end
+        local complete=true
+        for _,row in ipairs(job.rows)do
+            if remaining[row.unit] then
+                local gone=removed(row.actor)
+                if key~=original then
+                    -- The old world has gone away. Never destroy an actor through a recycled wrapper.
+                    for i,u in ipairs(units)do if u==row.unit then table.remove(units,i);break end end
+                elseif gone==false then
+                    local actual=actor_key(row.actor)
+                    local named,name=invoke('name',row.actor)
+                    local inWorld=true
+                    if options.inCompanionWorld then local ok,same=invoke('inCompanionWorld',row.actor,world);inWorld=ok and same==true end
+                    if inWorld and actual and actual==row.key and named and name and name==row.unit.formationName then
+                        invoke('destroy',row.actor)
+                    end
+                    if removed(row.actor)~=true then complete=false end
+                elseif gone~=true then complete=false end
+            end
+        end
+        prune()
+        if not complete or not notify_units() then return end
+        failedFormation=nil
+        if state=='cleanup_pending' and not spawn_block() then
+            if not job.fullStop then state=arena_records()>0 and 'units_ready' or 'idle'
+            elseif arena_records()==0 then state=lastRestoreConfirmed and 'idle' or 'restore_pending' end
+        end
+        log('未完成编队已按本组身份回收；待处理=0；擂台状态='..state)
+    end
     function instance:tickDefeatedFormations()
+        if failedFormation and not busy then recoverFailedFormation(current_time()) end
         if busy or not next(corpseGroups) or state=='cleanup_pending' or state=='restore_pending' then return end
         local got,now=invoke('now')
         if not got or not finite(now) then return end
@@ -802,7 +900,7 @@ function Arena.new(options)
         for _,unit in ipairs(units) do
             if (unit.team=='blue' or unit.team=='red') and alive_readback(unit)==true then
                 local isStand=stand(unit)
-                if (isStand or not dormant(unit)) and summonFactionReady(unit) then
+                if (isStand or dormant(unit)==false) and summonFactionReady(unit) then
                     local ok,ready=invoke('combatReady',unit.actor)
                     if not isStand and ok and ready==true and unit.needsJoin and is_story_team_actor(unit) then
                         ready=prepare_story_team_actor(unit.actor)
@@ -1037,11 +1135,6 @@ function Arena.new(options)
 
     -- Keep uncertain staged objects owned until both they and their positively linked helpers are gone.
     local retiring,syncPending={},false
-    local function knownName(actor)
-        if live(actor)~=true then return nil end
-        local ok,name=invoke('name',actor)
-        if ok and type(name)=='string' and name~='' and name~='nil' and not name:lower():match('^unknown%(') then return name end
-    end
     local function remember(actor,world,key)
         key=key or actor_key(actor)
         if key and not retiring[key] then
@@ -1194,7 +1287,7 @@ function Arena.new(options)
             prune()
             local block=spawn_block()
             if block then return response(false,block,{uncertain=true,spawned_count='unknown'}) end
-            if state=="cleanup_pending" or state=="restore_pending" then
+            if failedFormation or state=="cleanup_pending" or state=="restore_pending" then
                 return response(false,"上次清理或恢复未完成，已阻止继续生成；请先完成清理",{spawned_count=0})
             end
             -- A custom fighter has a batch of its own. Keep the ordinary arena
@@ -1314,8 +1407,14 @@ function Arena.new(options)
             end
             local function rollback_group(group)
                 if unknownSpawn or not options.abortFormation then return end
+                local function retryFormation()
+                    if #staged==0 then return end
+                    local now=current_time()
+                    failedFormation={token=group,rows=staged,worldRef=world,world=actor_key(world),lastAt=now,retryAt=now+.5,delay=.5}
+                    log('编队回收待确认，稍后仅重试本组')
+                end
                 local called,detached=invoke('abortFormation',group)
-                if not called or detached~=true then return end
+                if not called or detached~=true then retryFormation();return end
                 local complete=true
                 for _,row in ipairs(staged)do
                     if removed(row.actor)==false then invoke('destroy',row.actor)end
@@ -1326,7 +1425,8 @@ function Arena.new(options)
                 end
                 prune()
                 cleanupRequired=not complete
-                log('本次未完成的剑阵已回收读回='..tostring(complete))
+                if not complete then retryFormation() end
+                log('本次未完成的编队已回收读回='..tostring(complete))
             end
             -- One unit: spawn, take ownership, finish and activate it. Returns the actor once it is owned and
             -- whether the batch has to stop. escort = {parent=, parent_path=, entry=} for a unit that comes with another.
@@ -1352,7 +1452,7 @@ function Arena.new(options)
                     if not escort then unit.formation=formation;principal=unit end
                     if escort then escorted=escorted+1 else spawned = spawned + 1 end
                     if group and group.nativeFormation then
-                        staged[#staged+1]={actor=actor,path=unitPath,transform=transform,parent=escort and escort.parent}
+                        staged[#staged+1]={actor=actor,unit=unit,key=actor_key(actor),path=unitPath,transform=transform,parent=escort and escort.parent}
                     end
                     if spawnError~=nil then failures=failures+1; log("生成返回警告: "..tostring(spawnError)) end
                     if not notify_units() then failures = failures + 1; cleanupRequired=true; return actor,true end
@@ -1476,7 +1576,8 @@ function Arena.new(options)
                     {uncertain=true,spawned_count='unknown',confirmed_spawned_count=spawned,remaining_count=#units})
             end
             return response(spawned == count and failures == 0,
-                string.format("生成读回 %d/%d；激活确认=%d；失败/未验证=%d；已生成者保留，开战需蓝红双方", spawned, count, activated, failures)
+                string.format("生成读回 %d/%d；激活确认=%d；失败/未验证=%d", spawned, count, activated, failures)
+                    ..(failedFormation and '；本批编队正在回收，请稍后重新召唤' or '；已生成者保留，开战需蓝红双方')
                     ..(escortsWanted>0 and string.format('；随行单位 %d/%d',escorted,escortsWanted) or '')..(spawnWarning and ('；提示：'..spawnWarning) or '')
                     ..(refusal and ('；没召唤：'..refusal) or ''),
                 { spawned_count = spawned, escort_count = escorted, activated_count = activated, failure_count = failures, remaining_count = #units })
@@ -1603,7 +1704,7 @@ function Arena.new(options)
             prune()
             local block=spawn_block()
             if block then return response(false,block,{uncertain=true}) end
-            if state=="cleanup_pending" or state=="restore_pending" then
+            if failedFormation or state=="cleanup_pending" or state=="restore_pending" then
                 return response(false,"清理或恢复尚未完成，未下达交战指令")
             end
             local blue, red = {}, {}
@@ -1617,6 +1718,7 @@ function Arena.new(options)
                 local alive=alive_readback(unit)
                 local isStand=stand(unit)
                 local reserve=not isStand and dormant(unit)
+                if reserve==nil then unit.needsJoin=true;deferred=deferred+1;goto nextStartUnit end
                 if alive==nil and not unit.summoner then return response(false,'参赛者存活状态未读回，未下达交战指令') end
                 local factionReady=alive==false or reserve or summonFactionReady(unit)
                 if alive~=false and not isStand and not unit.aid and not reserve then
@@ -1746,6 +1848,7 @@ function Arena.new(options)
 
     function instance:stop()
         return run(function()
+            if failedFormation then failedFormation.fullStop=true;failedFormation.retryAt=0;recoverFailedFormation(current_time()) end
             finishReport({reason='stopped',seconds=fight.started and fight.now and math.max(0,fight.now-fight.started) or nil})
             battleActive=false
             fight={}
@@ -1755,11 +1858,14 @@ function Arena.new(options)
             local kept, destroyed, companions = {}, 0, {}
             for _, unit in ipairs(units) do
                 local before = live(unit.actor)
-                if unit.team == "companion" then companions[#companions + 1] = unit
+                if cleanupTeam(unit) == "companion" then companions[#companions + 1] = unit
                 elseif before == true then
-                    local okDestroy, detail = invoke("destroy", unit.actor)
+                    local matches=pendingIdentity(unit)
+                    local okDestroy,detail
+                    if matches then okDestroy,detail=invoke("destroy",unit.actor) end
                     local after = live(unit.actor)
                     local gone,proof=removed(unit.actor)
+                    if matches==false then gone,proof=true,'待定召唤物身份已更换' end
                     log("清理 actor=" .. (after == true and actor_name(unit.actor) or "invalid_or_unreadable")
                         .. " 调用=" .. tostring(okDestroy) .. " 有效性读回=" .. tostring(after) .. " 销毁读回="..proof.." detail=" .. tostring(detail))
                     if gone == true then destroyed = destroyed + 1 else kept[#kept + 1] = unit end
@@ -1771,8 +1877,8 @@ function Arena.new(options)
             units = kept
             local synced = notify_units()
             local block=spawn_block()
-            state = block and 'spawn_uncertain' or (pending > 0 and "cleanup_pending" or (okRestore and restored == true and synced and "idle" or "restore_pending"))
-            return response(not block and pending == 0 and okRestore and restored == true and synced,
+            state = block and 'spawn_uncertain' or ((pending > 0 or failedFormation) and "cleanup_pending" or (okRestore and restored == true and synced and "idle" or "restore_pending"))
+            return response(not failedFormation and not block and pending == 0 and okRestore and restored == true and synced,
                 string.format("清理读回：已失效/进入销毁=%d，待确认=%d；恢复确认=%s；随从保留=%d", destroyed, pending, tostring(okRestore and restored == true), #companions)..(block and ('；'..block) or ''),
                 { destroyed_count = destroyed, remaining_count = pending, restored = okRestore and restored == true })
         end)
@@ -1796,14 +1902,16 @@ function Arena.new(options)
             end
             log('清理'..label..'：仅处理本Mod的'..which..'记录，不停止蓝红交战')
             for _,unit in ipairs(units) do
-                if unit.team~=which then kept[#kept+1]=unit
+                if cleanupTeam(unit)~=which then kept[#kept+1]=unit
                 else
-                    if removed(unit.actor)==false then
+                    local matches=pendingIdentity(unit)
+                    if matches and removed(unit.actor)==false then
                         if queen and unit.class_path==queen then
                             if world then retire(unit.actor,world,true,groups) end
                         else invoke('destroy',unit.actor) end
                     end
                     local gone,proof=removed(unit.actor)
+                    if matches==false then gone,proof=true,'待定召唤物身份已更换' end
                     log(label..'清理读回 actor='..actor_name(unit.actor)..'；'..proof)
                     if gone==true then destroyed=destroyed+1
                     else kept[#kept+1]=unit;pending=pending+1 end
@@ -1842,13 +1950,15 @@ function Arena.new(options)
         local companions,companionOwned,reserve,stands,aids=0,0,0,0,0
         local unread={}
         for _, unit in ipairs(units) do
+            if unit.pendingOwner then goto nextStatusUnit end
             if unit.summoner then summons=summons+1 end
             if unit.team=='neutral' then neutralOwned=neutralOwned+1 end
             if unit.team=='companion' then companionOwned=companionOwned+1 end
             local alive,proof,hp=alive_readback(unit)
             local isStand=stand(unit)
             local hidden=not isStand and alive==true and dormant(unit)
-            if hidden~=(unit.dormant==true) then
+            if isStand or alive==false then unit.reserveUnknown=nil end
+            if alive~=nil and hidden~=nil and hidden~=(unit.dormant==true) then
                 log((hidden and '备用召唤物（隐藏、AI 未启动），不计存活 team=' or '备用召唤物登场，计入存活 team=')..unit.team..' actor='..actor_name(unit.actor))
                 unit.dormant=hidden
             end
@@ -1856,6 +1966,7 @@ function Arena.new(options)
                 if alive==true then aids=aids+1 elseif alive==false then dead=dead+1 end
             elseif isStand then stands=stands+1
             elseif hidden then reserve=reserve+1
+            elseif hidden==nil then unreadable=unreadable+1;unread[unit.team]=(unread[unit.team] or 0)+1
             elseif alive==true then
                 if unit.team == "blue" then blue = blue + 1 elseif unit.team == "red" then red = red + 1
                 elseif unit.team == "companion" then companions = companions + 1 else neutral = neutral + 1 end
@@ -1876,8 +1987,11 @@ function Arena.new(options)
                     helper=unit.rosterParent~=nil or unit.reportEscort==true or unit.summoner~=nil,formation=unit.formation,
                     state=alive==nil and 'unknown' or alive and 'alive' or 'down',hp=hp}
             end
+            ::nextStatusUnit::
         end
-        local over=battleActive and (blue+(unread.blue or 0)+relay.blue==0 or red+(unread.red or 0)+relay.red==0)
+        local blueOut=blue+(unread.blue or 0)+relay.blue==0
+        local redOut=red+(unread.red or 0)+relay.red==0
+        local over=battleActive and ((blueOut and (red>0 or redOut)) or (redOut and blue>0))
         if over then fight.winner=fight.winner or (blue>0 and 'blue' or red>0 and 'red' or 'draw') end
         local okNow,now=invoke('now')
         if okNow and finite(now) then
@@ -1887,8 +2001,7 @@ function Arena.new(options)
                 fight.ended=now;log(string.format('战斗计时结束 用时=%.2f秒 蓝=%d 红=%d',now-fight.started,blue,red))
             end
             if over then
-                local winner=blue>0 and 'blue' or red>0 and 'red' or nil
-                finishReport({reason='completed',blueAlive=blue,redAlive=red,winner=winner,
+                finishReport({reason='completed',blueAlive=blue,redAlive=red,winner=fight.winner,
                     seconds=fight.started and math.max(0,(fight.ended or now)-fight.started) or nil})
             end
             fight.now=now
@@ -1972,7 +2085,7 @@ function Arena.new(options)
         -- With a crowd on the field each unit logs at most every 5 s, and always when it falls.
         local crowded=#units>12
         for _,unit in ipairs(units) do
-            if removed(unit.actor)==false then
+            if not unit.pendingOwner and removed(unit.actor)==false then
                 local ok,hp=invoke('hp',unit.actor)
                 if ok and finite(hp) and hp~=unit.lastHP then
                     if not crowded or hp<=0 or not unit.hpLoggedAt or now-unit.hpLoggedAt>=5 then

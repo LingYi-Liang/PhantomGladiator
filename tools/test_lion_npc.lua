@@ -185,6 +185,15 @@ local function enemy(h,mode,radius,path)
     return npc
 end
 local function test(name,fn)fn();print('ok - '..name)end
+test('active ordinary arena skips pole health scans and wakes for a late lion',function()
+    local h=fixture();h.members={}
+    for i=1,32 do h:unit('/Test/Ordinary.Ordinary_C',i%2==0 and 'red' or 'blue',1,35) end
+    for _=1,120 do h:tick() end
+    assert((h.healthReads or 0)==0 and #h.poles==0)
+    h.members[#h.members+1]={actor=h.boss,class_path=bossPath,team='red'}
+    h.members[1].actor.target=h.boss;h:board()
+    assert(#h.resume==1 and #h.poles==1)
+end)
 
 test('idle arena and companions without a live field wave do not read fighter HP',function()
     local h=fixture()

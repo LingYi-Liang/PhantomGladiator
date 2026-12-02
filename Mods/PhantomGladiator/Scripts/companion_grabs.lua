@@ -10,20 +10,25 @@ local function full(o)
     if ok then return v end
 end
 local function grab(cdo)
-    if not U.valid(cdo) then return false end
+    if not U.valid(cdo) then return nil end
     local ok,cls=pcall(function()return cdo:GetClass()end)
+    local complete=true
     for _=1,48 do
-        if not ok or not U.valid(cls) then break end
+        if not ok or not U.valid(cls) then return nil end
         local name=full(cls)
-        if name and name:match('^%S+ (/.+)$')==BASE then return true end
+        local path=type(name)=='string' and name:match('^%S+ (/.+)$')
+        if path==BASE then return true end
+        if not path then complete=false end
+        if complete and (path=='/Script/GameplayAbilities.GameplayAbility' or path=='/Script/CoreUObject.Object') then return false end
         ok,cls=pcall(function()return cls:GetSuperStruct()end)
     end
-    return false
 end
 local M={}
 function M.new(o)
     local file=o.path..'/companion-grabs.tsv'
-    local self={on=Profile.read(file)=='CompanionGrabBlockV1\t1\n'}
+    local saved=Profile.read(file)
+    if saved~='CompanionGrabBlockV1\t0\n' and saved~='CompanionGrabBlockV1\t1\n' then saved=Profile.read(file..'.bak') end
+    local self={on=saved=='CompanionGrabBlockV1\t1\n'}
     local rows,classes={},{}
     local serial=0
     local hook,nextHook,alive=nil,0,true

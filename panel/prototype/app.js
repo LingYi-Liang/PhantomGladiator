@@ -2852,10 +2852,15 @@
     ui.capture = null;
     if (reason) { ui.unitKeyError = reason; renderSelection(); return; }
     ui.unitKeyError = "";
+    if (ui.selectedId === id) clearTimeout(ui.unitKeyTimer);
     renderSelection();
     try {
       const job = await RT.command("configure_unit_key", { unit_id: id, code, mods, team: ui.team, count: ui.count });
       if (job.status === "succeeded") toast({ kind: "success", title: t("toast.unitKey.saved", { name: u.name, key: vkLabel(code, mods) }) });
+      else {
+        ui.unitKeyError = reasonText(job.code, job.message);
+        toast({ kind: job.status === "uncertain" ? "warning" : "error", title: t(job.status === "uncertain" ? "history.state.uncertain" : "toast.failed"), body: ui.unitKeyError });
+      }
     } catch (error) {
       toast({ kind: "error", title: t("toast.notSent"), body: reasonText(error.code, error.detail) });
     }
@@ -3912,7 +3917,8 @@
       key, notes: entry[key].map(parts => parts.filter(available).map(localize).join(" ")).filter(Boolean),
     })).filter(group => group.notes.length);
     if (!groups.length) return null;
-    return { title: localize(entry.title), groups, details: entry.details.filter(available).map(row => ({ issue: row.issue, text: localize(row) })) };
+    const details = (entry.details ?? []).filter(available).map(row => ({ issue: row.issue, text: localize(row) }));
+    return { title: localize(entry.title), groups, details };
   }
   function previewNotesBody(announcement) {
     const body = announcement.groups.map(group => `<section class="preview-group"><h4>${esc(t("update.group." + group.key))}</h4>
@@ -4659,8 +4665,13 @@
     "launch-game": () => { closePopover(); RT.launchGame(); toast({ kind: "info", title: t("toast.launching"), body: t("toast.launching.body") }); },
     "unitkey-capture": el => { if (ui.capture?.kind === "unit") cancelCapture(); else startCapture({ kind: "unit", id: el.dataset.id }); },
     "unitkey-remove": async el => {
-      const u = byId.get(el.dataset.id);
-      try { await RT.command("configure_unit_key", { unit_id: el.dataset.id, code: 0, mods: 0 }); toast({ kind: "success", title: t("toast.unitKey.removed", { name: u?.name }) }); }
+      const id = el.dataset.id, u = byId.get(id);
+      if (ui.selectedId === id) clearTimeout(ui.unitKeyTimer);
+      try {
+        const job = await RT.command("configure_unit_key", { unit_id: id, code: 0, mods: 0 });
+        if (job.status === "succeeded") toast({ kind: "success", title: t("toast.unitKey.removed", { name: u?.name }) });
+        else toast({ kind: job.status === "uncertain" ? "warning" : "error", title: t(job.status === "uncertain" ? "history.state.uncertain" : "toast.failed"), body: reasonText(job.code, job.message) });
+      }
       catch (error) { toast({ kind: "error", title: t("toast.notSent"), body: reasonText(error.code, error.detail) }); }
       if (ui.page === "hotkeys") renderPage(); else { renderSelection(); renderGrid(); }
     },
@@ -4769,11 +4780,12 @@
   // The selected unit's own key follows the team and count chosen above, so each unit can sit on its
   // own side and the player switches it back and forth here.
   function followUnitKey() {
-    const id = ui.selectedId, key = S.unitKeys[id];
+    const id = ui.selectedId, key = S.unitKeys[id], session = S.arenaRosterSession;
     clearTimeout(ui.unitKeyTimer);
     if (!key || !RT.online() || (key.team === ui.team && key.count === ui.count)) return;
     ui.unitKeyTimer = setTimeout(async () => {
-      if (ui.selectedId !== id) return;
+      const current = S.unitKeys[id];
+      if (ui.selectedId !== id || session !== S.arenaRosterSession || !RT.online() || current?.code !== key.code || current.mods !== key.mods) return;
       try {
         const job = await RT.command("configure_unit_key", { unit_id: id, code: key.code, mods: key.mods, team: ui.team, count: ui.count });
         ui.unitKeyError = job.status === "succeeded" ? "" : reasonText(job.code, job.message);

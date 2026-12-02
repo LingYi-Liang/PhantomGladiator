@@ -408,12 +408,14 @@ function Params.new(options)
         if not library then return end
         checkNames()
         local seen,inUse,audits={},{},{}
+        local unreadActors={}
         for _,member in ipairs(members)do
             local actor=member.actor;local key=U.key(actor)
+            if not key and actor then unreadActors[actor]=true end
             if key and not seen[key] then
                 seen[key]=true
                 local okName,identity=pcall(function()return actor:GetFullName()end)
-                identity=okName and identity or nil
+                if not okName or type(identity)~='string' or identity=='' then goto nextMember end
                 local unit=units[key]
                 if not unit or unit.identity~=identity then
                     unit={actor=actor,key=key,name=className(actor),identity=identity,original={},generation=-1}
@@ -431,12 +433,13 @@ function Params.new(options)
                 end
                 local comp=options.aiComp(actor)
                 local componentKey=U.key(comp)
+                if not componentKey then unit.controllerKey=nil;goto nextMember end
                 if componentKey~=unit.componentKey then
                     unit.componentKey=componentKey;unit.original={};unit.generation=-1
                     unit.restoreAt=nil;unit.restoreDelay=nil
                 end
                 unit.comp=comp
-                if componentKey and U.field(comp,'bAIStarted')==true then
+                if U.field(comp,'bAIStarted')==true then
                     local controller=U.field(comp,'AIController')
                     local controllerKey=U.key(controller)
                     if controllerKey and U.key(U.field(controller,'Pawn'))==key then
@@ -461,8 +464,9 @@ function Params.new(options)
                     else unit.controllerKey=nil end
                 else unit.controllerKey=nil end
             end
+            ::nextMember::
         end
-        for key in pairs(units)do if not seen[key] then units[key]=nil end end
+        for key,unit in pairs(units)do if not seen[key] and not unreadActors[unit.actor] then units[key]=nil end end
         self.hooked=false
         for kind in pairs(FIND)do
             if not inUse[kind] or (hooks[kind] and not hooks[kind].active and not requested[kind]) then retire(kind,now)

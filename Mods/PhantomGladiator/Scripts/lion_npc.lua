@@ -959,17 +959,29 @@ function LionNPC.new(options)
         for _,entry in ipairs(members or {})do
             if selectable(entry) then
                 local actor=entry.actor
-                local arenaEntry=arenaActive and arenaSide(entry.team)
-                local target=entry.team=='companion' and fieldSource(actor)
-                if arenaEntry or target then
-                    local key=U.key(actor)
-                    if key and alive(actor) and U.inWorld(actor,world) then
+                if arenaActive and arenaSide(entry.team) and entry.class_path==BOSS then
+                    addSource(actor,entry.team)
+                elseif entry.team=='companion' then
+                    local target=fieldSource(actor)
+                    local key=target and U.key(actor)
+                    if target and key and alive(actor) and U.inWorld(actor,world) then
                         roster[key]=entry
-                        if target then
-                            fieldTargets[key]=target
-                            addSource(target,'map')
-                        elseif entry.class_path==BOSS then addSource(actor,entry.team) end
+                        fieldTargets[key]=target
+                        addSource(target,'map')
                     end
+                end
+            end
+        end
+        self.sources=active
+        if not next(active) and not next(self.seats) and not next(pickups) then
+            retryAt,waiting,failedFor={},{},{}
+            return
+        end
+        if arenaActive then
+            for _,entry in ipairs(members or {})do
+                if arenaSide(entry.team) and selectable(entry) then
+                    local actor=entry.actor;local key=U.key(actor)
+                    if key and alive(actor) and U.inWorld(actor,world) then roster[key]=entry end
                 end
             end
         end
@@ -984,11 +996,6 @@ function LionNPC.new(options)
                 return pickup.source
             end
             return target
-        end
-        self.sources=active
-        if not next(active) and not next(self.seats) and not next(pickups) then
-            retryAt,waiting,failedFor={},{},{}
-            return
         end
         for key,seat in pairs(self.seats)do
             local owner=roster[U.key(seat.actor)]

@@ -4,6 +4,7 @@ local U=require('ue_observe')
 local Ritual={}
 local SCRIPT='/PBZCombatAsset/Prototypes/AI/AIScript_Sacrifice.AIScript_Sacrifice_C'
 local OFFER='CharacterState.AIState.Sacrifice.Offering'
+Ritual.offeringTag=OFFER
 local HOLD='CharacterState.AIState.CanNotMove'
 local OVERRIDE='GameplayEvent.AI.OverrideCombatStateMachineConfig'
 local UTILS='/Script/SGameUtils.Default__AbilityUtils'
@@ -14,13 +15,17 @@ local MONTAGES='/HuaShira/Characters/Monster/MadDocter/Anim/Montage/'
 
 local function same(a,b)local k=U.key(a);return k~=nil and k==U.key(b) end
 local function offerings(script)
-    local map=U.field(script,'Offerings');local result={}
+    local map=U.field(script,'Offerings');local result={};local complete=true
+    local function collect(actor)
+        local key=U.key(U.unwrap(actor))
+        if key then result[key]=true else complete=false end
+    end
     if U.kind(map)=='TMap' then
-        local ok=pcall(function()map:ForEach(function(k)local key=U.key(U.unwrap(k));if key then result[key]=true end end)end)
-        if ok then return result end
+        local ok=pcall(function()map:ForEach(collect)end)
+        if ok and complete then return result end
     elseif type(map)=='table' then
-        for actor in pairs(map)do local key=U.key(actor);if key then result[key]=true end end
-        return result
+        for actor in pairs(map)do collect(actor) end
+        if complete then return result end
     end
 end
 local function writeScripts(o,ai,rows)
@@ -32,16 +37,30 @@ local function writeScripts(o,ai,rows)
 end
 function Ritual.new(r,config,o)
     local self={};local leader=r.rows[1].actor
-    local script,ai,initialized,ready,nextCheck,rollbackScripts,timerStarted
+    local script,ai,initialized,ready,nextCheck,rollbackScripts,timerStarted,stopping
     local marked,armed,byKey={}, {},{}
     local controls,controlTags={},{}
     local recovered=0
-    local poseTries,nextPose,poseState,landAt=0,nil,nil,nil
+    local grantsLeft,activationsLeft,updatesLeft=2,2,2
+    local nextPose,poseState,landAt
     local disable='AI.DisableCombatAI'
     local ignoreHits='CharacterState.Stand.IgnoreAllHits'
     local get,call,asset,tag=o.get,o.call,o.asset,o.tag
-    local function own(row)return o.owned(row.actor,row.name,r) and same(U.field(row.actor,'MobGroup'),r.group) end
+    local function own(row)
+        local identity=o.identity(row.actor,row.name,r)
+        if identity~=true then return identity end
+        return o.link(row.actor,'MobGroup',r.group)
+    end
     local function count(actor,name)return get(U.field(actor,'AbilitySystemComponent'),'GetGameplayTagCount',tag(name)) end
+    local function observeControlTags(row,control)
+        control.unread=nil
+        for name,before in pairs(control.base)do
+            if control.added[name]==nil then
+                local n=count(row.actor,name)
+                if type(n)=='number' then control.added[name]=n>before else control.unread=true end
+            end
+        end
+    end
     local function poseLog(state,montage)
         if poseState==state then return end
         poseState=state
@@ -63,6 +82,14 @@ function Ritual.new(r,config,o)
         o.log('[HealerRitual] '..state..' 本体='..r.rows[1].name..' 动作='..(o.pathOf(montage) or '未读到')
             ..' 脚骨至地面='..(lowest and string.format('%.1fcm',lowest) or '未读到'))
     end
+    local function activePoseInstance(spec,cls)
+        for _,field in ipairs({'NonReplicatedInstances','ReplicatedInstances'})do
+            for _,inst in ipairs(U.array(U.struct(spec,field)) or {})do
+                if same(get(inst,'GetClass'),cls) and same(get(inst,'GetAvatarActorFromActorInfo'),leader)
+                    and U.field(inst,'bIsActive')==true then return inst end
+            end
+        end
+    end
     local function watchPose(now)
         if not nextPose then nextPose=now+.75;return end
         if now<nextPose then return end
@@ -78,34 +105,46 @@ function Ritual.new(r,config,o)
             end
             return
         end
-        if (count(leader,HOLD) or 0)<=0 or (count(leader,'Ability.Action') or 0)>0
+        if (count(leader,HOLD) or 0)<=0 or count(leader,'Ability.Action')~=0
             or ((count(leader,'CharacterState.AIState.Sacrifice.HasOffering.L') or 0)<=0
             and (count(leader,'CharacterState.AIState.Sacrifice.HasOffering.R') or 0)<=0) then return end
         poseLog('有祭品，悬空动作尚未读回',nil)
-        if poseTries>=2 then return end
+        if updatesLeft==0 then return end
         local cls=U.field(script,'RitualistAnimation')
         local asc=U.field(leader,'AbilitySystemComponent')
-        local specs=U.array(U.struct(U.field(asc,'ActivatableAbilities'),'Items'))
-        if o.pathOf(cls)~=ANIMATION or not specs then return end
+        local items=U.struct(U.field(asc,'ActivatableAbilities'),'Items')
+        local specs=U.array(items)
+        local wanted=U.key(cls)
+        if not wanted or o.pathOf(cls)~=ANIMATION or not specs then return end
+        local unknown=#specs~=U.arraySize(items)
+        local inactive=false
         for _,spec in ipairs(specs)do
-            if same(get(U.struct(spec,'Ability'),'GetClass'),cls) then
+            local key=U.key(get(U.struct(spec,'Ability'),'GetClass'))
+            if not key then unknown=true
+            elseif key==wanted then
                 local active=U.struct(spec,'ActiveCount')
-                if active==0 then
-                    poseTries=poseTries+1;call(asc,'TryActivateAbilityByClass',cls,false)
-                elseif type(active)=='number' and active>0 then
-                    for _,field in ipairs({'NonReplicatedInstances','ReplicatedInstances'})do
-                        for _,inst in ipairs(U.array(U.struct(spec,field)) or {})do
-                            if same(get(inst,'GetClass'),cls) and same(get(inst,'GetAvatarActorFromActorInfo'),leader)
-                                and U.field(inst,'bIsActive')==true then
-                                poseTries=poseTries+1;call(inst,'Try Update Sacrifice Animation');return
-                            end
-                        end
-                    end
+                local inst=type(active)=='number' and active>0 and activePoseInstance(spec,cls)
+                if inst then
+                    updatesLeft=updatesLeft-1
+                    local called=call(inst,'Try Update Sacrifice Animation')
+                    o.log('[HealerRitual] 已有祭阵技能刷新动作 本体='..r.rows[1].name..' 调用='..tostring(called))
+                    return
                 end
-                return
+                if active==0 then inactive=true
+                else unknown=true end
             end
         end
-        poseTries=poseTries+1;call(asc,'K2_GiveAbilityAndActivateOnce',cls,0,-1)
+        if unknown then return end
+        if inactive then
+            if activationsLeft==0 then return end
+            local ok,accepted=call(asc,'TryActivateAbilityByClass',cls,false)
+            activationsLeft=ok and accepted==false and activationsLeft-1 or 0
+            o.log('[HealerRitual] 激活已有祭阵技能 本体='..r.rows[1].name..' 受理读回='..tostring(accepted))
+        elseif grantsLeft>0 then
+            local handle=U.struct(get(asc,'K2_GiveAbilityAndActivateOnce',cls,0,-1),'Handle')
+            grantsLeft=type(handle)=='number' and handle<=0 and grantsLeft-1 or 0
+            o.log('[HealerRitual] 申请祭阵动作技能 本体='..r.rows[1].name..' 句柄读回='..tostring(handle))
+        end
     end
     local function disarm()
         local ok=true
@@ -117,24 +156,42 @@ function Ritual.new(r,config,o)
     local function prepareOffering(row)
         local sp=row.helper
         if not own(row) or not o.owned(sp,row.helperName,r) or not same(get(sp,'GetPawn'),row.actor)
-            or U.field(sp,'InitialSpawn')~=false or U.field(sp,'AutoRespawnOnDead')~=false
-            or U.field(sp,'ShouldSpawn')~=false then return false end
-        if not o.setSpawnTag(sp,OFFER) then return false end
-        local control={base={},asc=U.field(row.actor,'AbilitySystemComponent')}
+            or not same(U.field(sp,'MobGroup'),r.group) then return false,'祭品与私有出生器绑定不符' end
+        for _,flag in ipairs({'InitialSpawn','AutoRespawnOnDead'}) do
+            local state=U.field(sp,flag)
+            if state~=false and (state~=true or not o.set(sp,flag,false)) then
+                return false,'出生器 '..flag..' 读回='..tostring(state)
+            end
+        end
+        local should=U.field(sp,'ShouldSpawn')
+        if type(should)~='boolean' then return false,'出生器 ShouldSpawn 不可读' end
+        if should then armed[row]=true end -- already armed by native activation; still disarm on every exit
+        local tagged,why=o.setSpawnTag(sp,OFFER)
+        if not tagged then return false,why or '出生器缺少 Offering 标记' end
+        local asc=U.field(row.actor,'AbilitySystemComponent')
+        if not U.valid(asc) then return false,'技能组件不可读' end
+        local control={base={},asc=asc}
         for _,name in ipairs(controlTags) do
             local n=count(row.actor,name)
-            if type(n)~='number' then return false end
+            if type(n)~='number' then return false,'保护标记计数不可读 '..name end
             control.base[name]=n
         end
         controls[row]=control
         local before=count(row.actor,OFFER)
-        if type(before)~='number' then return false end
+        if type(before)~='number' then return false,'角色 Offering 计数不可读' end
         if before==0 then
             marked[row]=true
-            if not call(asset(UTILS),'AddLooseGameplayTag',row.actor,tag(OFFER),false) or count(row.actor,OFFER)~=1 then return false end
+            call(asset(UTILS),'AddLooseGameplayTag',row.actor,tag(OFFER),false)
+            local n=count(row.actor,OFFER)
+            if n==0 and same(U.field(row.actor,'AbilitySystemComponent'),asc) then
+                call(asset(UTILS),'AddLooseGameplayTagForSystem',asc,tag(OFFER),false)
+                n=count(row.actor,OFFER)
+            end
+            if n~=1 then return false,'角色 Offering 添加后计数='..tostring(n) end
         end
         armed[row]=true
-        return o.set(sp,'ShouldSpawn',true)
+        if not should and not o.set(sp,'ShouldSpawn',true) then return false,'出生器 ShouldSpawn 未开启' end
+        return true
     end
     function self:start()
         if script or not own(r.rows[1]) then return false,'神医本体或重复初始化未通过' end
@@ -160,7 +217,11 @@ function Ritual.new(r,config,o)
         for i,row in ipairs(r.rows)do
             if config.offerings[i] then
                 byKey[row.key]=row
-                if not prepareOffering(row) then return false,'祭品出生器或角色标记未读回' end
+                local ok,why=prepareOffering(row)
+                if not ok then
+                    local detail='祭品 '..i..'（'..row.name..'）：'..why
+                    o.log('[HealerRitual] '..detail);return false,detail
+                end
             end
         end
         rollbackScripts={table.unpack(scripts)}
@@ -179,7 +240,10 @@ function Ritual.new(r,config,o)
         for k in pairs(bound)do
             local row=byKey[k]
             if not row then return false,'原版仪式选中了组外角色' end
-            controls[row].accepted=true
+            local control=controls[row]
+            control.accepted=true
+            control.added={}
+            observeControlTags(row,control)
         end
         for k in pairs(byKey)do if not bound[k] then return false,'原版仪式未接收本组六名祭品' end end
         local timer=U.field(script,'RitualTimer')
@@ -196,25 +260,32 @@ function Ritual.new(r,config,o)
         end
     end
     -- Native Deinitialize Sacrifice clears its actor map without calling RemoveOffering.
-    -- Both original suppression tags must still be present on the very same owned ASC.
     local function releaseOrphan(row,control)
-        if not control.accepted or not own(row) or not same(U.field(row.actor,'AbilitySystemComponent'),control.asc) then return true end
-        if not control.releasing then
-            for _,name in ipairs({disable,ignoreHits}) do
-                local before=control.base[name]
-                local current=count(row.actor,name)
-                if not before or type(current)~='number' or current<=before then return true end
-            end
-            control.releasing=true
+        if not control.accepted then return true end
+        local sameOwner=own(row)
+        if sameOwner~=true then return sameOwner==false end
+        local sameASC=o.link(row.actor,'AbilitySystemComponent',control.asc)
+        if sameASC~=true then return sameASC==false end
+        if control.unread then
+            observeControlTags(row,control)
+            if control.unread then return false end
         end
+        control.expected=control.expected or {}
         for name,before in pairs(control.base) do
             local n=count(row.actor,name)
             if type(n)~='number' then return false end
-            if n>before then
-                if not call(asset(UTILS),'RemoveLooseGameplayTag',row.actor,tag(name),false) then return false end
-                control.base[name]=nil
-                if count(row.actor,name)~=n-1 then return false end
-            else control.base[name]=nil end
+            local expected=control.expected[name]
+            if expected and n>expected+1 then
+                -- Another effect added stacks after our request. Never subtract a second unproven layer.
+                o.log('[HealerRitual] 祭品状态叠层在复核前增加 '..name..' 保留读回='..n)
+            elseif control.added[name] and n>before and (not expected or n>expected) then
+                control.expected[name]=n-1
+                call(asset(UTILS),'RemoveLooseGameplayTag',row.actor,tag(name),false)
+                local after=count(row.actor,name)
+                if after==n then control.expected[name]=nil end
+                if after~=n-1 then return false end
+            end
+            control.base[name]=nil
         end
         resume(row);recovered=recovered+1
         return true
@@ -230,26 +301,33 @@ function Ritual.new(r,config,o)
         return row~=nil and own(row) and (count(actor,'AI.DisableCombatAI') or 0)>0
     end
     function self:stop()
-        ready=false
+        ready=false;stopping=true
         if not disarm() then return false end
         if rollbackScripts and U.valid(ai) then
             if not writeScripts(o,ai,rollbackScripts) then return false end
             rollbackScripts=nil
         end
         local registered=false
-        if initialized and U.valid(script) and U.valid(ai) and same(get(script,'GetOuter'),ai) then
-            local entries=U.array(U.field(ai,'SpawnedAIScripts'))
-            if not entries then return false end
-            for _,entry in ipairs(entries) do
-                if same(entry,script) then registered=true;break end
+        if initialized and U.valid(script) and U.valid(ai) then
+            local outer=U.key(get(script,'GetOuter'));local aiKey=U.key(ai)
+            if not outer or not aiKey then return false end
+            if outer==aiKey then
+                local entries=U.array(U.field(ai,'SpawnedAIScripts'))
+                if not entries then return false end
+                for _,entry in ipairs(entries) do
+                    if same(entry,script) then registered=true;break end
+                end
             end
         end
         local ours=registered and same(U.field(script,'Pawn'),leader) and same(U.field(ai,'Pawn'),leader) and own(r.rows[1])
         if ours then
             local bound=offerings(script)
+            if not bound then return false end
             for k,row in pairs(byKey)do
-                if bound and bound[k] and own(row) then
+                if bound[k] and own(row) then
                     if not call(script,'RemoveOffering',row.actor) then return false end
+                    local remaining=offerings(script)
+                    if not remaining or remaining[k] then return false end
                     controls[row]=nil
                     resume(row)
                 end
@@ -274,12 +352,15 @@ function Ritual.new(r,config,o)
             local keep={};for _,s in ipairs(current)do if not same(s,script) then keep[#keep+1]=s end end
             if #keep~=#current and not writeScripts(o,ai,keep) then return false end
         end
+        local complete=true
         for row,control in pairs(controls) do
-            if not releaseOrphan(row,control) then return false end
-            controls[row]=nil
+            if releaseOrphan(row,control) then controls[row]=nil else complete=false end
         end
+        if not complete then return false end
         for row in pairs(marked)do
-            if own(row) then
+            local sameOwner=own(row)
+            if sameOwner==nil then return false end
+            if sameOwner then
                 local before=count(row.actor,OFFER)
                 if type(before)~='number' then return false end
                 if before>0 and (not call(asset(UTILS),'RemoveLooseGameplayTag',row.actor,tag(OFFER),false)
@@ -291,7 +372,7 @@ function Ritual.new(r,config,o)
             o.log('[HealerRitual] 原生名单已释放，读回并解除本次祭阵残留状态的队员='..recovered)
             recovered=0
         end
-        script=nil;return true
+        script=nil;stopping=nil;return true
     end
     function self:tick(now)
         if landAt and now>=landAt then
@@ -300,17 +381,23 @@ function Ritual.new(r,config,o)
                 poseLog('祭品耗尽后复核',get(get(U.field(leader,'Mesh'),'GetAnimInstance'),'GetCurrentActiveMontage'))
             end
         end
-        if not ready or now<(nextCheck or 0) then return end
+        if (not ready and not stopping) or now<(nextCheck or 0) then return end
         nextCheck=now+1
+        if stopping then self:stop();return end
         local bound=offerings(script)
-        if not own(r.rows[1]) or (count(leader,'CharacterState.Dead') or 0)>0 or not same(U.field(script,'Pawn'),leader)
-            or (bound and not next(bound)) then
-            local last=bound and not next(bound) and own(r.rows[1]) and (o.hp(leader) or 0)>0
-            if not self:stop() then ready=true elseif last then landAt=now+4 end
+        local chief=own(r.rows[1])
+        local pawn=o.link(script,'Pawn',leader)
+        local dead=chief and count(leader,'CharacterState.Dead')
+        if chief==false or pawn==false or (type(dead)=='number' and dead>0) or (bound and not next(bound)) then
+            if bound and not next(bound) and chief and (o.hp(leader) or 0)>0 then landAt=now+4 end
+            self:stop()
             return
         end
+        if not chief or not pawn or type(dead)~='number' then return end
         if bound and next(bound) then watchPose(now) end
         for k,row in pairs(byKey)do
+            local control=controls[row]
+            if control and control.unread and bound and bound[k] and own(row) then observeControlTags(row,control) end
             if bound and bound[k] and own(row) and (o.hp(row.actor) or 1)<=0 and (count(row.actor,'CharacterState.Dead') or 0)>0 then
                 if row.deadAt and now-row.deadAt>=1 and (row.deathRequests or 0)<2 and same(get(row.helper,'GetPawn'),row.actor) then
                     row.deathRequests=(row.deathRequests or 0)+1

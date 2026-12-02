@@ -576,7 +576,7 @@ function Runtime.new(options)
         out.summon_queue_relay_started=queue.relayStarted==true;out.summon_queue_generated=queue.generated
         local reserves=queue:reserves();out.summon_queue_blue_reserve=reserves.blue;out.summon_queue_red_reserve=reserves.red
         out.arena_battle_active=arena.battle_active==true
-        if arena.winner then out.arena_winner=arena.winner end
+        if arena.battle_active then out.arena_winner=arena.winner or 'pending' end
         if self.arenaRoster then
             if rosterDue and session.game_ready==true and arena.roster then
                 self.arenaRoster:publish(session.game_session,arena.roster_editable and not queue.relayStarted,arena.roster)

@@ -22,6 +22,7 @@ function Spectator.new(options)
     local componentClasses,componentReports={},{ }
     local classMiss={}
     local candidates
+    local readRetries={}
     local componentPaths={['Faction Component']='/Script/SGameCombatSystem.FactionComponent',
         BP_PBZHatredManagerComponent='/PBZCombatAsset/Prototypes/AI/BP_PBZHatredManagerComponent.BP_PBZHatredManagerComponent_C'}
     local enabled, silenced, offset, ticks, restoreOffset = false, false, 0, 0, 0
@@ -291,7 +292,37 @@ function Spectator.new(options)
         return false
     end
 
-    local function process_npc(npc, player, playerKey,world)
+    -- Only the unreadable field backs off. The other field and live target release stay on their normal cadence.
+    local function observeField(npc,npcKey,property,reader,player)
+        local row=readRetries[npcKey]
+        if row and row.actor~=npc then
+            local name=identity(npc)
+            if not name or name~=row.name then readRetries[npcKey]=nil;row=nil else row.actor=npc end
+        end
+        local retry=row and row[property]
+        if retry and ticks<retry.due then
+            local ok,direct=pcall(function()return npc[property]end)
+            local directKey=ok and key(direct)
+            if not directKey or directKey==retry.component then return nil,nil,false end
+        end
+        local comp=component(npc,property)
+        local componentKey=key(comp)
+        local value
+        if componentKey then value=reader(npc,comp,player) end
+        if value~=nil then
+            if row then
+                row[property]=nil
+                if not row["Faction Component"] and not row.BP_PBZHatredManagerComponent then readRetries[npcKey]=nil end
+            end
+        else
+            if not row then row={actor=npc,name=identity(npc)};readRetries[npcKey]=row end
+            local delay=math.min(16,retry and retry.delay*2 or 1)
+            row[property]={due=ticks+delay,delay=delay,component=componentKey}
+            row.seen=ticks
+        end
+        return comp,value,true
+    end
+    local function process_npc(npc, player, playerKey,world,fresh)
         local usable, reason = actor_valid(npc)
         if usable ~= true then
             if reason == "destroying" then discard_destroying(npc, "npc")
@@ -301,6 +332,7 @@ function Spectator.new(options)
         if world and not options.inWorld(npc,world) then return end
         local npcKey = key(npc)
         if not npcKey or npcKey == playerKey then return end
+        if fresh then readRetries[npcKey]=nil end
         if player_side(npc) then
             counters.player_side_skipped = counters.player_side_skipped + 1
             if not sideNoted[npcKey] and sideNotedCount < 50 then
@@ -315,12 +347,11 @@ function Spectator.new(options)
         end
         -- Arena Hun bodies suppress player hatred on their own manager. Preserve native hit classification.
         if options.preserveCombatFaction and options.preserveCombatFaction(npc) then return end
-        local fc = component(npc, "Faction Component")
-        local fcKey = key(fc)
-        local before
-        if fcKey then before=relation(npc,fc,player) end
-        if not fcKey or before == nil then fail("NPC " .. npcKey .. " 阵营关系不可读")
+        local fc,before,checked=observeField(npc,npcKey,"Faction Component",relation,player)
+        if before==nil then
+            if checked then fail("NPC " .. npcKey .. " 阵营关系不可读") end
         elseif before ~= 1 then
+            local fcKey=key(fc);if not fcKey then return end
             local id = npcKey .. ":" .. fcKey .. ":" .. playerKey
             if not relations[id] then
                 if size(relations) >= maxRecords then fail("关系快照达到上限，未改新NPC"); return end
@@ -335,10 +366,11 @@ function Spectator.new(options)
             if verified then counters.overrides_verified = counters.overrides_verified + 1
             else fail("NPC中立覆盖未读回") end
         end
-        local hm = component(npc, "BP_PBZHatredManagerComponent")
-        local hadPlayer
-        if hm then hadPlayer=contains_player(npc,hm,player) end
-        if hadPlayer == nil then fail("NPC " .. npcKey .. " 仇恨成员不可读"); return end
+        local hm,hadPlayer,looked=observeField(npc,npcKey,"BP_PBZHatredManagerComponent",contains_player,player)
+        if hadPlayer==nil then
+            if looked then fail("NPC " .. npcKey .. " 仇恨成员不可读") end
+            return
+        end
         if hadPlayer == true then
             if actor_valid(npc) ~= true or actor_valid(player) ~= true then fail("移除仇恨前Actor不可用"); return end
             if valid(hm) ~= true then fail("移除仇恨前对象失效"); return end
@@ -458,7 +490,7 @@ function Spectator.new(options)
         local sameMap=candidates and candidates.world==worldKey and candidates.player==playerKey
         if options.refreshTargets then options.refreshTargets(not sameMap)end
         if sameMap and now>=candidates.at and now-candidates.at<1 then return candidates.list end
-        if not sameMap then offset=0 end
+        if not sameMap then offset=0;readRetries={} end
         candidates=nil
         local list=get(world)
         if type(list)=='table' then candidates={world=worldKey,player=playerKey,at=now,list=list} end
@@ -468,6 +500,9 @@ function Spectator.new(options)
         if silenced then return self:status() end
         recoverJournal()
         ticks = ticks + 1
+        if ticks%128==0 then
+            for k,row in pairs(readRetries)do if ticks-row.seen>=128 then readRetries[k]=nil end end
+        end
         if not enabled then
             restore_flags(); restore_relations()
             if not persist() then fail('恢复账本保存未确认') end
@@ -497,6 +532,7 @@ function Spectator.new(options)
             world=options.getWorld();worldKey=key(world)
             if not worldKey or not options.inWorld(player,world) then candidates=nil;return self:status() end
         end
+        if currentPlayerKey~=playerKey then readRetries={} end
         currentPlayerKey = playerKey
         apply_player_flag(player)
         local okNPCs,npcs=pcall(mapNPCs,playerKey,world,worldKey)
@@ -534,7 +570,7 @@ function Spectator.new(options)
         end
         classMiss={}
         apply_player_flag(player)
-        process_npc(npc,player,key(player),world)
+        process_npc(npc,player,key(player),world,true)
     end
 
     function instance:setEnabled(value)
@@ -544,7 +580,7 @@ function Spectator.new(options)
             result.message='自由观战正在保持无仇恨、隐身和锁血；请先退出自由观战，再切换独立无仇恨'
             return result
         end
-        if enabled~=value then candidates=nil;offset=0 end
+        if enabled~=value then candidates=nil;offset=0;readRetries={} end
         enabled, silenced = value, false
         message = value and "已请求免仇恨；只报告具体读回，效果待实测" or "已请求关闭；恢复原有效关系和玩家资格"
         log(message)
@@ -558,7 +594,7 @@ function Spectator.new(options)
     function instance:off() return self:setEnabled(false) end
     function instance:silence(reason)
         -- OnUnload只能静默；不访问任何UObject、不注销hook、不伪装已恢复。
-        enabled,silenced,candidates=false,true,nil
+        enabled,silenced,candidates=false,true,nil;readRetries={}
         message = "Lua已静默；尚存快照未在游戏中恢复: " .. tostring(reason or "unload")
         log(message)
     end

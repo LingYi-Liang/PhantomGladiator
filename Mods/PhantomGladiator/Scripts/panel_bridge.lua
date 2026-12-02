@@ -198,7 +198,7 @@ end
 function Bridge:_repairTail(content)
     if content == "" or content:sub(-1) == "\n" then return content end
     local whole = content:match("^(.*\n)") or ""
-    local ok, errorText = self:_writeVerified(JOURNAL, whole, false)
+    local ok, errorText = self:_replaceJournal(whole)
     if not ok then return nil, "journal incomplete and not repaired: " .. errorText end
     self.log("指令日志末尾有一行没写完（上次写入中断），已去掉这 " .. (#content - #whole) .. " 字节；这一行的指令不会重复执行")
     return whole
@@ -239,22 +239,37 @@ function Bridge:_readJournal()
     if not okRename or not renamed then return nil, "compact journal not restored: " .. clean(renameError or renamed), false end
     local actual, readError = self:_read(JOURNAL, MAX_JOURNAL)
     if actual ~= copy then return nil, "restored compact journal readback differs: " .. clean(readError), false end
-    local _, _, _, retained = newest(copy)
+    local retained={}
+    for line in copy:gmatch("([^\n]+)\n") do
+        local id=line:match("^([^\t\r]+)\t")
+        if id then retained[id]=true end
+    end
     retireCompleted(self.records, retained)
     self.log("指令日志压缩时中断过，已用压缩后的副本接上；目标文件读回一致")
     return copy, nil, false
 end
 
--- Written beside the journal and renamed over it; a stop in between leaves the copy for _readJournal.
-function Bridge:_compactJournal(content)
-    local kept, count, total, retained = newest(content)
-    local ok, errorText = self:_writeVerified(COMPACT, kept, false)
+-- Leave the original intact until its replacement is readable. If promotion is interrupted,
+-- _readJournal can finish it even after the game or the mod restarts.
+function Bridge:_replaceJournal(content,backup)
+    local ok, errorText = self:_writeVerified(COMPACT, content, false)
     if not ok then return nil, "compact copy not confirmed: " .. errorText end
     local journal, copy = self.path .. "/" .. JOURNAL, self.path .. "/" .. COMPACT
-    local okRemove, removed, removeError = pcall(self.os.remove, journal)
+    local okRemove, removed, removeError
+    if backup then okRemove,removed,removeError=pcall(self.os.rename,journal,self.path.."/"..backup)
+    else okRemove,removed,removeError=pcall(self.os.remove,journal) end
     if not okRemove or not removed then return nil, "old journal not removed: " .. clean(removeError or removed) end
     local okRename, renamed, renameError = pcall(self.os.rename, copy, journal)
     if not okRename or not renamed then return nil, "compact copy not renamed: " .. clean(renameError or renamed) end
+    local actual,readError=self:_read(JOURNAL,MAX_JOURNAL)
+    if actual~=content then return nil,"replacement journal readback differs: "..clean(readError) end
+    return content
+end
+
+function Bridge:_compactJournal(content)
+    local kept, count, total, retained = newest(content)
+    local ok,errorText=self:_replaceJournal(kept)
+    if not ok then return nil,errorText end
     -- Match the persisted replay window only after compaction succeeds. Unfinished commands keep
     -- their in-memory recovery records; only completed entries outside that window are retired.
     retireCompleted(self.records, retained)
@@ -268,15 +283,15 @@ function Bridge:_setAside(reason)
     -- The new journal is read straight away; a fault in that one is not set aside again.
     if self.settingAside then self:_unknown(reason .. "; execution blocked") return false end
     local name = "command-journal.bad-" .. tostring(self.clock()) .. ".tsv"
-    local okRename, renamed, renameError = pcall(self.os.rename, self.path .. "/" .. JOURNAL, self.path .. "/" .. name)
-    if not okRename or not renamed then
-        self:_unknown(reason .. "; journal not set aside: " .. clean(renameError or renamed)) return false
-    end
-    local inbox = self:_read("inbox.tsv", MAX_INBOX + 1)
+    local inbox,readError,missing = self:_read("inbox.tsv", MAX_INBOX + 1)
+    if not inbox and not missing then self:_unknown("inbox unavailable during journal recovery: "..clean(readError));return false end
     local id = type(inbox) == "string" and inbox:match("^([^\t\r\n]+)\t") or nil
+    if inbox and inbox~="" and not id and not inbox:find("\n",1,true) then
+        self:_unknown("incomplete inbox during journal recovery");return false
+    end
     if id and not validID(id) then id = nil end
-    local ok, errorText = self:_writeVerified(JOURNAL, id and (id .. "\tstarted\n") or "", false)
-    if not ok then self:_unknown(reason .. "; new journal not written: " .. errorText) return false end
+    local ok, errorText = self:_replaceJournal(id and (id .. "\tstarted\n") or "",name)
+    if not ok then self:_unknown(reason .. "; journal not set aside or replacement pending: " .. errorText) return false end
     self.log("指令日志有读不懂的记录（" .. reason .. "），已改名为 " .. name .. " 保留，重新开始记录"
         .. (id and ("；收件箱里的指令 " .. id .. " 按结果未知回复，不会执行") or ""))
     self.settingAside = true
@@ -381,8 +396,12 @@ function Bridge:_advancePending()
         pending.phase = "ack"
     end
     if pending.phase == "ack" then
-        local ok, errorText = self:_writeVerified("ack.tsv", ackLine(pending.ack), false)
-        if not ok then self:_unknown("ack not confirmed; completed result retained: " .. errorText) return end
+        local line=ackLine(pending.ack)
+        if self.lastAck~=line or self:_read("ack.tsv",8192)~=line then
+            local ok,errorText=self:_writeVerified("ack.tsv",line,false)
+            if not ok then self:_unknown("ack not confirmed; completed result retained: " .. errorText) return end
+            self.lastAck=line
+        end
         self.state = pending.ack.status == "ok" and "ready" or pending.ack.status
         self.message, self.lastIssue = pending.ack.message, nil
         self.pending = nil

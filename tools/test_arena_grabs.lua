@@ -51,6 +51,21 @@ local function harness()
 end
 local count=0
 local function test(name,fn)fn();count=count+1;print('PASS '..name)end
+test('a staged 64-fighter arena does not poll HP before the match',function()
+    local h=harness()
+    local reads=0;local hp=h.options.hp
+    h.options.hp=function(actor)reads=reads+1;return hp(actor)end
+    local lineup={}
+    for i=1,64 do
+        local template=h.members[(i-1)%2+1]
+        lineup[i]={actor=h:object('/Game/World:Staged'..i,{hp=100}),team=template.team,class_path=template.class_path}
+    end
+    for i=1,120 do h.grabs:sync(lineup,false) end
+    print('MEASURE grabs: 64 staged entries x 120 ticks, HP reads='..reads)
+    assert(reads==0 and h.scans==0)
+    assert(h.grabs:sync(h.members,true) and h.own.NonPlayerGE==h.emptyClass)
+    assert(h.grabs:sync(lineup,false) and h.own.NonPlayerGE==h.original)
+end)
 test('only confirmed fallback on participating NPC asset families is changed and restored',function()
     local h=harness();assert(h.grabs:sync(h.members,true,true))
     assert(h.own.NonPlayerGE==h.emptyClass and h.other.NonPlayerGE==h.original and h.player.NonPlayerGE==h.original)

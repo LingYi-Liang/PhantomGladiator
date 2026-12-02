@@ -98,6 +98,39 @@ class Tests(unittest.TestCase):
         self.assertEqual(decorated[0],0,'unchanged display summary must not rebuild every catalog row')
         self.assertLessEqual(len(queries),100,'status should bulk-read command history')
         self.assertEqual(calls['status.tsv'],20,'one status response should share one fresh game snapshot')
+    def test_catalog_revision_tracks_replacements_even_with_equal_row_counts(self):
+        self.catalog(1)
+        first=self.bridge.status()
+        self.assertIn('catalog_revision',first)
+        self.assertEqual(self.bridge.status()['catalog_revision'],first['catalog_revision'])
+        path=self.bridge.runtime/'catalog.tsv'
+        self.write('catalog.tsv',path.read_text(encoding='utf-8').replace('BP_Test0','BP_Test1'))
+        changed=self.bridge.status()
+        self.assertEqual(first['catalog']['total'],changed['catalog']['total'])
+        self.assertNotEqual(first['catalog_revision'],changed['catalog_revision'])
+    def test_queue_summary_counts_hidden_waiters_and_oldest_time(self):
+        with self.bridge.db:
+            self.bridge.db.executemany("INSERT INTO commands(action,payload,state,created,game_session) VALUES('start','{}','pending',?,'s1')",[(float(i),) for i in range(1,126)])
+        state=self.bridge.status((101,))
+        self.assertEqual(len(state['queue']),100)
+        self.assertEqual(state.get('waiting_commands'),{'count':125,'oldest_created':1.0})
+        self.bridge.clear_queue()
+        self.assertEqual(self.bridge.status()['waiting_commands'],{'count':0,'oldest_created':None})
+    def test_stable_function_key_files_are_validated_once(self):
+        names=backend.BINDING_NAMES
+        config='FunctionKeysV2\t1\n'+''.join(f'{name}\t{65 if name=="spawn" else 0}\t0\n' for name in names)
+        self.write('function-keybinds.tsv',config)
+        game={'online':True,'values':{'function_keys_schema':'11','function_keys_epoch':'epoch',
+                                     'function_keys_revision':'1','key_spawn':'VK_65_MOD_0'}}
+        with unittest.mock.patch.object(backend,'parse_binding',wraps=backend.parse_binding) as parse:
+            for _ in range(20):
+                self.assertTrue(self.bridge.function_keybinds(game)['bindings']['spawn']['active'])
+            print('MEASURE saved function key validations over 20 polls:',parse.call_count,flush=True)
+            self.assertEqual(parse.call_count,len(names))
+            game['values']['key_spawn']='UNBOUND'
+            self.assertFalse(self.bridge.function_keybinds(game)['bindings']['spawn']['active'])
+            self.write('function-keybinds.tsv',config.replace('spawn\t65\t0','spawn\t66\t0',1))
+            self.assertEqual(self.bridge.function_keybinds(game)['bindings']['spawn']['key_code'],66)
     def test_catalog_changed_deleted_and_partial_immediately_invalidate(self):
         self.assertEqual(self.bridge.status()['catalog']['total'],1000)
         self.catalog(3);self.assertEqual(self.bridge.status()['catalog']['total'],3)

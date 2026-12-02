@@ -26,9 +26,12 @@ h.options.construct=function(cls,outer,...)
         local sp=self.Pawn:GetAISpawnerInterface()
         assert(sp==self.Pawn.Spawner and sp.MobGroup==self.Pawn.MobGroup)
         for _,row in ipairs(sp.MobGroup:GetMemberInterfaces())do
-            if row.ShouldSpawn then
+            local role=false
+            for _,t in ipairs(row.SpawnInfo.DefaultGameplayTags.GameplayTags)do
+                if t.TagName:ToString()==OFFER then role=true end
+            end
+            if row.ShouldSpawn and role then
                 assert(not row.InitialSpawn and not row.AutoRespawnOnDead and row:GetPawn().hp>0)
-                assert(row.SpawnInfo.DefaultGameplayTags.GameplayTags[1].TagName:ToString()==OFFER)
                 local who=row:GetPawn();assert(who.tags[OFFER]==1)
                 self.Offerings[who]=true
                 for _,name in ipairs(names) do who.tags[name]=(who.tags[name] or 0)+1 end
@@ -110,6 +113,42 @@ do
     pool.living=0;h.setTime(20);h.manage:tick();assert(forwarded==1 and attempts==2)
     assert(h.manage:abort(token));h.setTime(0)
 end
+-- #56: native registration tests for inclusion of the offering tag, not an empty initial tag container.
+for _,team in ipairs({'blue','red'})do
+    for _,case in ipairs({'inherited','other','alreadyArmed','both','actorFallback'})do
+        local token,rows=prepare(doctor,team,200)
+        local row=rows[2];local sp=row.actor.Spawner
+        local tags=sp.SpawnInfo.DefaultGameplayTags
+        tags.GameplayTags={{TagName=h.options.fname(case=='inherited' and OFFER or 'Test.Other')}}
+        sp.ShouldSpawn=case=='alreadyArmed' or case=='both'
+        local utils=h.options.find('/Script/SGameUtils.Default__AbilityUtils')
+        local add,addAsc=utils.AddLooseGameplayTag,utils.AddLooseGameplayTagForSystem
+        if case=='actorFallback' then
+            utils.AddLooseGameplayTag=function()end
+            function utils:AddLooseGameplayTagForSystem(asc,t)
+                for _,other in ipairs(rows)do if other.actor.AbilitySystemComponent==asc then other.actor.tags[t.TagName:ToString()]=1 end end
+            end
+        end
+        local ok,why=h.manage:activated(token);assert(ok,why)
+        utils.AddLooseGameplayTag,utils.AddLooseGameplayTagForSystem=add,addAsc
+        local sc=scripts[#scripts];local n=0
+        for a in pairs(sc.Offerings)do n=n+1 end
+        assert(n==6 and #rows==10 and sc.ticking and not sp.ShouldSpawn)
+        local seen={}
+        for _,t in ipairs(sp.SpawnInfo.DefaultGameplayTags.GameplayTags)do seen[t.TagName:ToString()]=true end
+        assert(seen[OFFER] and (case=='inherited' or seen['Test.Other']))
+        assert(h.manage:abort(token) and not sc.ticking)
+    end
+end
+do
+    local token,rows=prepare(doctor,'blue',200)
+    local sp=rows[3].actor.Spawner
+    sp.ShouldSpawn=nil
+    local ok,why=h.manage:activated(token)
+    assert(not ok and why:find('祭品 3',1,true) and why:find('ShouldSpawn 不可读',1,true),why)
+    assert(h.manage:abort(token))
+    assert((rows[2].actor.tags[OFFER] or 0)==0)
+end
 local function startDoctor(team,x,setup)
     local token,rows=prepare(doctor,team,x)
     if setup then setup(rows) end
@@ -129,7 +168,7 @@ local function startDoctor(team,x,setup)
     end
     assert(count==6);return token,rows,sc,existing
 end
-do
+local function testPose(mode)
     h.options.ground=function()return 20 end
     local token,a,sa=startDoctor('blue',500)
     local leader=a[1].actor
@@ -143,24 +182,43 @@ do
     function anim:GetCurrentActiveMontage()return self.playing end
     local asc=leader.AbilitySystemComponent;asc.ActivatableAbilities={Items={}}
     leader.tags['CharacterState.AIState.Sacrifice.HasOffering.L']=1
-    local requests,updates=0,0
+    local requests,activations,updates=0,0,0
     local ability=h.instance(abilityPath,asc)
     function ability:GetAvatarActorFromActorInfo()return leader end
     ability.bIsActive=true
+    local cdo=h.instance(abilityPath,asc);local getClass=cdo.GetClass
+    local spec={Ability=cdo,ActiveCount=1,NonReplicatedInstances={ability}}
+    if mode=='unknown' or mode=='inactive' then
+        asc.ActivatableAbilities.Items={spec}
+        if mode=='unknown' then cdo.GetClass=function()return nil end else spec.ActiveCount=0 end
+    end
     ability['Try Update Sacrifice Animation']=function()
         updates=updates+1
         anim.playing=h.tree('/HuaShira/Characters/Monster/MadDocter/Anim/Montage/MadDoctors_Show_Loop_Montage.MadDoctors_Show_Loop_Montage')
     end
     function asc:K2_GiveAbilityAndActivateOnce(cls)
         assert(cls==sa.RitualistAnimation);requests=requests+1
-        self.ActivatableAbilities.Items={{Ability=h.instance(abilityPath,asc),ActiveCount=1,NonReplicatedInstances={ability}}}
+        if mode=='refused' then return {Handle=-1} end
+        if mode=='ambiguous' then error('result unavailable after delivery') end
+        if mode=='normal' then self.ActivatableAbilities.Items={spec} end
         return {Handle=81}
     end
-    for i=2,8 do h.setTime(i);h.manage:tick() end
-    assert(requests==1 and updates==1,'six offerings and an active timer did not restore the missing hover animation')
+    function asc:TryActivateAbilityByClass(cls)
+        assert(cls==sa.RitualistAnimation);activations=activations+1;return true
+    end
+    for i=1,40 do
+        if i==9 then
+            cdo.GetClass=getClass;spec.ActiveCount=1;asc.ActivatableAbilities.Items={spec}
+        end
+        h.setTime(i);h.manage:tick()
+    end
+    local wanted=(mode=='unknown' or mode=='inactive') and 0 or mode=='refused' and 2 or 1
+    assert(requests==wanted and activations==(mode=='inactive' and 1 or 0) and updates==1 and sa.ticking,
+        mode..' grants='..requests..' activations='..activations..' updates='..updates)
     local log=table.concat(h.logs,'\n');assert(log:find('原版悬空循环播放中',1,true) and log:find('脚骨至地面=130.0cm',1,true))
     assert(h.manage:abort(token));h.setTime(0);h.options.ground=nil
 end
+for _,mode in ipairs({'normal','unknown','refused','delayed','ambiguous','inactive'})do testPose(mode) end
 local ta,a,sa,original=startDoctor('blue',0)
 local tb,b,sb=startDoctor('companion',4000)
 assert(a[1].actor.MobGroup~=b[1].actor.MobGroup and not sa.Offerings[b[2].actor])
@@ -187,6 +245,30 @@ h.setTime(5);h.manage:tick()
 assert(survivors[3].actor.tags['AI.DisableCombatAI']==0 and survivors[3].actor.tags[ignore]==2,
     'early native teardown left a surviving offering unable to fight or removed a preexisting protection')
 assert(ended.stops==1 and h.manage:abort(teardown))
+do
+    h.setTime(0)
+    local t,group,sc,previous=startDoctor('blue',5500,function(rows)rows[3].actor.tags[ignore]=2 end)
+    local chief,offering=group[1].actor,group[3].actor
+    sc.Pawn=nil;h.setTime(1);h.manage:tick();sc.Pawn=chief
+    local name=chief.GetFullName;chief.GetFullName=function()return nil end
+    h.setTime(2);h.manage:tick();chief.GetFullName=name
+    h.setTime(3);h.manage:tick()
+    assert(sc.ticking and sc.Offerings[offering] and not sc.stops)
+    sc:Deinit();chief.ai.SpawnedAIScripts={previous};chief.hp=0;chief.tags['CharacterState.Dead']=1
+    local asc=offering.AbilitySystemComponent;local read=asc.GetGameplayTagCount
+    local missedBefore,missedAfter=false,false
+    function asc:GetGameplayTagCount(tag)
+        local n=read(self,tag)
+        if tag.TagName:ToString()==ignore then
+            if n==3 and not missedBefore then missedBefore=true;return nil end
+            if n==2 and not missedAfter then missedAfter=true;return nil end
+        end
+        return n
+    end
+    for time=4,20 do h.setTime(time);h.manage:tick() end
+    assert(missedBefore and missedAfter and offering.tags[ignore]==2 and offering.tags['AI.DisableCombatAI']==0)
+    assert(sc.stops==1 and h.manage:abort(t));h.setTime(0)
+end
 local bad,rows=prepare(doctor,'neutral',6000);fail=true
 assert(not h.manage:activated(bad))
 assert(h.manage:abort(bad) and #rows[1].actor.ai.SpawnedAIScripts==0)

@@ -19,3 +19,28 @@ assert(keys.systemConflict(82,1).includes('UE4SS'));
 assert.equal(keys.conflict('unit-b',0,0,[owner]),'','clearing never conflicts');
 assert.equal(keys.conflict('unit-b',52,0,[owner]),'');
 console.log('unit_shortcuts: PASS (physical keyboard codes, number pad distinction, modifier labels)');
+
+(async()=>{
+  const fs=require('node:fs'), vm=require('node:vm');
+  const source=fs.readFileSync(process.argv.find(v=>v.startsWith('--source='))?.slice(9)||__dirname+'/prototype/app.js','utf8');
+  const between=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+  const timers=new Map(), jobs=[], notices=[];
+  let serial=0, outcome='succeeded';
+  const c={ui:{selectedId:'chief',team:'red',count:2},S:{unitKeys:{chief:{code:65,mods:0,team:'blue',count:1}},arenaRosterSession:'s1'},
+    RT:{online:()=>true,async command(action,payload){jobs.push(payload);return {status:outcome,message:'game receipt'};}},
+    byId:new Map([['chief',{name:'Chief'}]]),setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id),
+    t:k=>k,toast:n=>notices.push(n),reasonText:(code,msg)=>msg,renderSelection(){},renderGrid(){},renderPage(){},$:()=>null};
+  vm.createContext(c);
+  vm.runInContext(between('  function followUnitKey()', '  const hudReceipt')+
+    '\nvar keyActions={'+between('    "unitkey-remove":','    "key-capture":')+'};',c);
+  const runTimers=async()=>{const list=[...timers.values()];timers.clear();for(const fn of list)await fn();};
+  c.followUnitKey();await c.keyActions['unitkey-remove']({dataset:{id:'chief'}});await runTimers();
+  assert.deepEqual(jobs.map(v=>v.code),[0],'an earlier team/count timer re-bound a removed key');
+  c.followUnitKey();c.S.unitKeys.chief={code:66,mods:1};await runTimers();
+  assert.equal(jobs.length,1,'a stale automatic follow overwrote a new chord');
+  for(const status of ['failed','uncertain']){
+    outcome=status;await c.keyActions['unitkey-remove']({dataset:{id:'chief'}});
+    assert.equal(notices.at(-1).kind,status==='uncertain'?'warning':'error','removal must report the game receipt');
+  }
+  console.log('unit_shortcuts: PASS ordered removal and confirmed feedback');
+})().catch(e=>{console.error(e);process.exitCode=1;});

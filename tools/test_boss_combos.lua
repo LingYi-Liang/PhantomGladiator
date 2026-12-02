@@ -57,6 +57,47 @@ local function harness()
 end
 local function test(name,fn)fn();print('ok - '..name)end
 local function info(actor)return {AvatarActor={Get=function()return actor end}} end
+test('a known non-combo roster does not reflect every class each support tick',function()
+    local h=harness();local c=h.new(true);local reads=0
+    for i=1,64 do
+        local actor=h.unit('BP_Normal_C',i%2==0 and 'red' or 'blue')
+        h.members[i].class_path='/Game/BP_Normal.BP_Normal_C'
+        local original=actor.GetClass
+        function actor:GetClass()reads=reads+1;return original(self)end
+    end
+    for _=1,120 do c:tick() end
+    print('MEASURE combos: 64 unrelated fighters x 120 ticks, class reads='..reads)
+    assert(reads==0 and not next(h.hooks))
+end)
+test('two same-side duos keep distinct partners through reorder, death, replacements and clear',function()
+    local h=harness();local c=h.new(true);local bb='AI.BlackboardKey.Object.Vehicle'
+    local a,b=h.unit('BP_Monster_TieGui_C','blue'),h.unit('BP_Monster_Yuu_C','blue')
+    local d,e=h.unit('BP_Monster_TieGui_C','blue'),h.unit('BP_Monster_Yuu_C','blue')
+    c:tick();print('MEASURE same-side combo links='..c:status().links)
+    assert(c:status().links==2 and a.board.keys[bb]==b and d.board.keys[bb]==e)
+    h.members[2],h.members[4]=h.members[4],h.members[2];c:tick()
+    assert(c:status().links==2 and a.board.keys[bb]==b and d.board.keys[bb]==e)
+    local assign=assert(h.hooks[Combos.paths.assign])
+    d.board.keys[bb]=b
+    local task=object('BTTask',{ControlledPawn=d,TreeAsset=object('BT_TieGui_AllOutAttack_01')})
+    assign(task);assert(#h.events==0,'a stale partner key must not dispatch an arena combo')
+    d.board.keys[bb]=nil;c:tick();assert(d.board.keys[bb]==e)
+    assign(task)
+    assert(#h.events==1 and h.events[1].actor==e)
+    a.dead=true;c:tick();assert(b.board.keys[bb]==nil and d.board.keys[bb]==e)
+    local replacement=h.unit('BP_Monster_TieGui_C','blue');c:tick()
+    assert(b.board.keys[bb]==replacement and replacement.board.keys[bb]==b and d.board.keys[bb]==e)
+    h.members={};c:tick();assert(not next(h.hooks) and not b.board.keys[bb] and not e.board.keys[bb])
+end)
+test('a new pair at recycled native addresses does not inherit a retired link',function()
+    local h=harness();local c=h.new(true);local key='AI.BlackboardKey.Object.Vehicle'
+    local a,b=h.unit('BP_Monster_TieGui_C','blue'),h.unit('BP_Monster_Yuu_C','blue');c:tick()
+    local one,two=a:GetAddress(),b:GetAddress()
+    a.alive=false;b.alive=false;h.members={}
+    local x,y=h.unit('BP_Monster_TieGui_C','blue'),h.unit('BP_Monster_Yuu_C','blue')
+    x.GetAddress=function()return one end;y.GetAddress=function()return two end
+    c:tick();assert(c:status().links==2 and x.board.keys[key]==y and y.board.keys[key]==x)
+end)
 
 test('companions link in an ordinary world fight, regroup and hand back only their own partner keys',function()
     local h=harness();h.fighting=false;local c=h.new(true)

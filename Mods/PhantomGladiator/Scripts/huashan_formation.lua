@@ -118,7 +118,7 @@ function Party.new(o)
     local groups,owners,fieldActors,sides,assets={},{},{},{},{}
     local casts={}
     local latestRows,revision,rosterRead,alive={},0,-1,true
-    local copperSingles,copperAttempts,nextCopper={},0,0
+    local copperSides={}
     local clock=o.now or os.clock
     local retryClock=o.retryClock or clock
     local function cooling(stamp,seconds)
@@ -274,11 +274,40 @@ function Party.new(o)
     end
     local function detach(o,field,original)
         local value,read=U.field(o,field)
-        return read and (not same(value,original) or setObject(o,field,nil))
+        if not read then return false end
+        if not same(value,original) then return true end
+        if setObject(o,field,nil) then return true end
+        -- ObjectProperty may reject Lua nil. Import its native null and verify the actual slot.
+        if not import(o,field,'ObjectProperty','None') then return false end
+        local after,known=U.field(o,field)
+        return known and not U.valid(after)
     end
     local function confirmedGone(a)
         local ok,valid=pcall(function()return a:IsValid()end)
         return ok and valid==false
+    end
+    -- nil means that ownership cannot be read yet; false requires positive evidence of loss.
+    local function identityInWorld(actor,name,r)
+        if confirmedGone(actor) then return false end
+        local actual=pathOf(actor)
+        if actual and actual~=name then return false end
+        if actual and U.inWorld(actor,r.world) then return true end
+    end
+    local function objectLink(actor,field,expected)
+        local current=U.key(U.field(actor,field))
+        local wanted=U.key(expected)
+        if current and wanted then return current==wanted end
+    end
+    local function manualBinding(actor,member,r)
+        local id=identityInWorld(actor,member.name,r)
+        if id~=true then return id end
+        local group=objectLink(actor,'MobGroup',r.group)
+        if group~=nil then return group end
+        local native=U.key(get(actor,'GetMobGroup'))
+        local expected=U.key(r.group)
+        if native and expected then return native==expected end
+        if confirmedGone(member.helper) or objectLink(actor,'Spawner',member.helper)==false
+            or objectLink(member.helper,'SpawnedAI',actor)==false then return false end
     end
     local function unbind(row,r)
         if not row.binding or row.unbound then return true end
@@ -360,25 +389,68 @@ function Party.new(o)
     end
     function self:roster(rows)
         revision=revision+1;latestRows=rows
-        copperSingles,copperAttempts,nextCopper={},0,0
-        local present,currentOwners,manualCount={},{},{}
+        local present,currentOwners,singles,singleActors,singleKeys={},{},{},{},{}
         for _,row in ipairs(rows)do
             if row.formationGroup then
                 present[row.formationGroup]=true
                 local r=groups[row.formationGroup];local k=r and U.key(row.actor)
                 if k and owners[k]==r then currentOwners[k]=r end
+                if r and not k then
+                    for _,member in ipairs(r.rows)do
+                        if member.actor==row.actor and owners[member.key]==r then currentOwners[member.key]=r;break end
+                    end
+                end
             elseif row.class_path==Entourage.copperPath and row.formation==false and not row.summoner
                 and not row.aid and not row.stand and not row.reserve then
-                copperSingles[#copperSingles+1]=row
-                local k=U.key(row.actor);local r=k and owners[k]
-                if r and r.manual and row.team==r.team and here(r) and same(U.field(row.actor,'MobGroup'),r.group) then
-                    currentOwners[k]=r;manualCount[r]=(manualCount[r] or 0)+1
-                    if manualCount[r]==#r.rows then present[r.token]=true end
+                singles[#singles+1]=row
+                singleActors[row.actor]=row
+                local k=U.key(row.actor)
+                if k then singleKeys[k]=row end
+            end
+        end
+        for token,r in pairs(groups)do
+            if r.manual and not r.retiring then
+                local intact=true
+                r.checkManual=nil
+                for _,member in ipairs(r.rows)do
+                    local row=singleActors[member.actor] or singleKeys[member.key]
+                    if not row or row.team~=r.team then intact=false;break end
+                    local bound=manualBinding(row.actor,member,r)
+                    if bound==false then intact=false;break end
+                    if bound==nil then r.checkManual=true end
+                    currentOwners[member.key]=r
                 end
+                if intact then present[token]=true end
             end
         end
         owners=currentOwners
-        for token,r in pairs(groups)do if not present[token] and not r.building then release(r) end end
+        for token,r in pairs(groups)do
+            if not present[token] and not r.building then
+                -- Reserve the whole trio until its old bindings have actually been released.
+                if r.manual then for _,row in ipairs(r.rows)do owners[row.key]=owners[row.key] or r end end
+                release(r)
+            end
+        end
+        local sidesToCheck={}
+        for _,row in ipairs(singles)do
+            local owner=owners[U.key(row.actor)]
+            if row.team and (not owner or owner.retiring) then
+                local side=sidesToCheck[row.team] or {}
+                sidesToCheck[row.team]=side;side[#side+1]=row
+            end
+        end
+        for team,side in pairs(sidesToCheck)do
+            if #side<3 then sidesToCheck[team]=nil
+            else
+                local old=copperSides[team]
+                if old and #old==#side then
+                    local unchanged=true
+                    for i,row in ipairs(side)do if row.actor~=old[i].actor then unchanged=false;break end end
+                    if unchanged then side.last,side.wait,side.retry,side.due=old.last,old.wait,old.retry,old.due end
+                end
+            end
+        end
+        copperSides=sidesToCheck
     end
     function self:abort(token)
         local r=groups[token]
@@ -388,22 +460,49 @@ function Party.new(o)
         r.abortRequested=true
         return release(r,nil,first)
     end
-    -- Only called on an empty placeholder freshly created for this encounter.
+    -- ScanOfferings uses HasTag(exact=true); a private spawner may already have other native tags.
     local function setSpawnTag(sp,name)
-        local info=U.field(sp,'SpawnInfo')
-        local tags=U.struct(info,'DefaultGameplayTags')
-        if U.arraySize(U.struct(tags,'GameplayTags'))~=0 then return false end
-        local wanted=tag(name)
-        local lib=asset('/Script/GameplayTags.Default__BlueprintGameplayTagLibrary')
-        local native=get(lib,'MakeGameplayTagContainerFromTag',wanted)
-        local function readback()
-            local back=U.struct(U.field(sp,'SpawnInfo'),'DefaultGameplayTags')
-            local entries=U.array(U.struct(back,'GameplayTags'))
-            return entries and #entries==1 and text(U.struct(entries[1],'TagName'))==name
-                and get(lib,'HasTag',back,wanted,true)~=false
+        local function read()
+            local container=U.struct(U.field(sp,'SpawnInfo'),'DefaultGameplayTags')
+            local entries=U.array(U.struct(container,'GameplayTags'))
+            if not entries then return end
+            local names,values={},{}
+            for _,entry in ipairs(entries)do
+                local n=text(U.struct(entry,'TagName'))
+                if not n or n=='' or n=='None' then return end
+                if not names[n] then names[n]=true;values[#values+1]=tag(n) end
+            end
+            return names,values,container
         end
-        if U.arraySize(U.struct(native,'GameplayTags'))==1 and pcall(function()info.DefaultGameplayTags=native end) and readback() then return true end
-        return pcall(function()info.DefaultGameplayTags={GameplayTags={wanted}} end) and readback()
+        local lib=asset('/Script/GameplayTags.Default__BlueprintGameplayTagLibrary')
+        local function exact()
+            local container=U.struct(U.field(sp,'SpawnInfo'),'DefaultGameplayTags')
+            return get(lib,'HasTag',container,tag(name),true)
+        end
+        if exact()==true then return true end
+        local container=U.struct(U.field(sp,'SpawnInfo'),'DefaultGameplayTags')
+        if container~=nil then
+            call(lib,'AddGameplayTag',container,tag(name))
+            if exact()==true then return true end
+        end
+        local names,values=read()
+        if not names then return false,'出生标记列表不可读' end
+        if names[name] and exact()~=false then return true end
+        if not names[name] then names[name]=true;values[#values+1]=tag(name) end
+        local function verified()
+            local after,_,container=read()
+            if not after then return false end
+            for n in pairs(names)do if not after[n] then return false end end
+            return get(lib,'HasTag',container,tag(name),true)~=false
+        end
+        local info=U.field(sp,'SpawnInfo')
+        local native=get(lib,'MakeGameplayTagContainerFromArray',values)
+        if not native and #values==1 then native=get(lib,'MakeGameplayTagContainerFromTag',values[1]) end
+        if native and pcall(function()info.DefaultGameplayTags=native end) and verified() then return true end
+        if pcall(function()info.DefaultGameplayTags={GameplayTags=values}end) and verified() then return true end
+        -- Some UE4SS builds expose the nested container as a live struct view.
+        if pcall(function()info.DefaultGameplayTags.GameplayTags=values end) and verified() then return true end
+        return false,'出生标记写入后未读回 '..name
     end
     local function troopTag(row)
         local asc=U.field(row.actor,'AbilitySystemComponent')
@@ -440,7 +539,14 @@ function Party.new(o)
             local ref=reference(cls)
             if not ref or not import(sp,'Class','SoftClassProperty',ref)
                 or not same(resolveSoft(sp,'Class','Conv_SoftClassReferenceToClass'),cls) then return false,'出生器角色类型未读回' end
-            if r.blue and not setSpawnTag(sp,TROOP) then return false,'白衣剑阵出生标签未读回' end
+            if r.doctor and Entourage.nativeGroup(r.rows[1].path).offerings[i] then
+                -- Before FinishSpawn the native pawn may inherit the role itself. Verify again after activation.
+                setSpawnTag(sp,require('doctor_ritual').offeringTag)
+            end
+            if r.blue then
+                local tagged,why=setSpawnTag(sp,TROOP)
+                if not tagged then return false,'白衣剑阵出生标签未读回：第 '..i..' 位 '..row.path..'；'..tostring(why) end
+            end
             refs[i]=reference(sp)
             if not refs[i] then return false,'出生器路径未读回' end
         end
@@ -488,6 +594,8 @@ function Party.new(o)
         for i,item in ipairs(batch)do
             local expected=config.members[i]
             local a=item.actor;local k=U.key(a);local name=pathOf(a)
+            -- Another group may have cached the roster before this single fighter had an address.
+            if r.manual and k and not sides[k] then rosterRead=-1;refreshRoster() end
             local sp,spRead=U.field(a,'Spawner');local gr,groupRead=U.field(a,'MobGroup')
             if not k or not name or seen[k] or owners[k] or not U.inWorld(a,world) or sides[k]~=team
                 or item.path~=expected or pathOf(get(a,'GetClass'))~=item.path
@@ -556,7 +664,8 @@ function Party.new(o)
                     or not same(U.field(row.helper,'MobGroup'),r.group) then return false,'祭阵出生器归属发生变化' end
             end
             r.ritual=require('doctor_ritual').new(r,Entourage.nativeGroup(r.rows[1].path),{
-                aiOf=o.aiOf,hp=o.hp,get=get,call=call,set=set,owned=owned,pathOf=pathOf,text=text,setSpawnTag=setSpawnTag,tag=tag,asset=asset,
+                aiOf=o.aiOf,hp=o.hp,get=get,call=call,set=set,owned=owned,identity=identityInWorld,link=objectLink,
+                pathOf=pathOf,text=text,setSpawnTag=setSpawnTag,tag=tag,asset=asset,
                 construct=o.construct or StaticConstructObject,fname=fname,log=o.log,ground=o.ground,
                 writeScripts=function(ai,scripts)
                     local refs={}
@@ -684,6 +793,13 @@ function Party.new(o)
     function self:assigned(actor,foe)
         if not next(groups) then return end
         local r=groupOf(actor)
+        if r and r.red and r.ready and not r.encounter and not r.peerProbeSeen
+            and not same(r.rows[1].actor,actor) and opposes(r,foe) then
+            local now=clock()
+            if type(now)=='number' then
+                r.peerProbeSeen=true;r.introProbe={at=now+.5,last=now+2,why='队员先获得交战目标'}
+            end
+        end
         if r and r.ready and same(r.rows[1].actor,actor) and opposes(r,foe) and not r.encounter then
             if r.team=='companion' or r.team=='neutral' then
                 r.origin=point(o.location(actor)) or r.origin
@@ -816,38 +932,56 @@ function Party.new(o)
     end
     function self:lifeChanged(token,actor,living)
         local r=groups[token]
-        if not r or not r.blue or not r.ready or r.retiring or not here(r) then return end
+        if not r or not r.blue or not r.ready or r.retiring then return end
         local key=U.key(actor)
         for i=2,#r.rows do
             local row=r.rows[i]
-            if row.key==key and owned(actor,row.name,r) then
+            if row.actor==actor or (row.key==key and owned(actor,row.name,r)) then
                 if living then row.deathSent,row.deathAttempts=nil,nil end
                 if not r.deaths then r.deaths={} end
-                r.deaths[key]=not living and not row.deathSent and (row.deathAttempts or 0)<2 and row or nil
+                r.deaths[row.key]=not living and not row.deathSent and (row.deathAttempts or 0)<2 and row or nil
                 break
             end
         end
+    end
+    local function deathBinding(row,r)
+        if owners[row.key]~=r then return false end
+        local a,sp=row.actor,row.helper
+        local member=identityInWorld(a,row.name,r)
+        local helper=identityInWorld(sp,row.helperName,r)
+        if member==false or helper==false then return false end
+        if not member or not helper then return end
+        local pawn=objectLink(sp,'SpawnedAI',a)
+        local spawner=objectLink(a,'Spawner',sp)
+        local group=objectLink(a,'MobGroup',r.group)
+        local site=objectLink(sp,'MobGroup',r.group)
+        if pawn==false or spawner==false or group==false or site==false then return false end
+        return pawn and spawner and group and site
     end
     local function memberDeaths(r,now)
         if not r.deaths or not next(r.deaths) or (r.nextDeathCheck and now<r.nextDeathCheck) then return end
         r.nextDeathCheck=now+1
         local leader=r.rows[1].actor
-        if not owned(leader,r.rows[1].name,r) then r.deaths=nil;return end
+        local chief=identityInWorld(leader,r.rows[1].name,r)
+        if chief==false then r.deaths=nil end
+        if not chief then return end
         local leaderHP=o.hp(leader)
         if type(leaderHP)~='number' then return end
         if leaderHP<=0 then r.deaths=nil;return end
         for key,row in pairs(r.deaths)do
             local a,sp=row.actor,row.helper
-            if not owned(a,row.name,r) or not owned(sp,row.helperName,r) or not same(U.field(sp,'SpawnedAI'),a) then
+            local bound=deathBinding(row,r)
+            if bound==false then
                 r.deaths[key]=nil
-            else
+            elseif bound then
                 local hp=o.hp(a)
                 if type(hp)=='number' and hp>0 then row.deathSent,row.deathAttempts=nil,nil;r.deaths[key]=nil
                 elseif type(hp)=='number' and hp<=0 and not row.deathSent
                     and (get(U.field(a,'AbilitySystemComponent'),'GetGameplayTagCount',tag('CharacterState.Dead')) or 0)>0 then
                     -- Placed spawners normally broadcast from their save/respawn listener. The private one is quiet.
-                    if U.valid(U.field(sp,'WaitSpawnedAIDeadAsyncAction')) then row.deathSent=true
-                    else
+                    local listener,read=U.field(sp,'WaitSpawnedAIDeadAsyncAction')
+                    if U.valid(listener) then row.deathSent=true
+                    elseif read then
                         local ai=o.aiOf(leader)
                         for _,script in ipairs(U.array(U.field(ai,'SpawnedAIScripts')) or {})do
                             if U.className(script)==DEATH_SCRIPT and same(U.field(script,'Pawn'),leader)
@@ -883,9 +1017,11 @@ function Party.new(o)
         return #expected>0 and sameList(actual,expected)
     end
     opening=function(r,now,assignedFoe)
-        if not (r.blue or r.red) or r.opened or not r.encounter then return end
+        if not (r.blue or r.red) or r.opened or r.openExpired or not r.encounter then return end
         if now<r.encounter or now-r.encounter>12 then
-            r.opened=true;say('开场窗口结束 '..r.rows[1].name..' 未读到可用开场');return
+            r.openExpired=true
+            say('开场窗口结束 '..r.rows[1].name..'；等待条件='..tostring(r.openWait or '目标或队员就绪'))
+            return
         end
         if now<(r.nextOpen or 0) then return end
         r.nextOpen=now+0.5
@@ -930,19 +1066,28 @@ function Party.new(o)
             local asc=U.field(a,'AbilitySystemComponent');local cls=asset(INTRO,true)
             local specs=U.array(U.struct(U.field(asc,'ActivatableAbilities'),'Items'))
             if not specs or not U.valid(cls) or get(cls,'IsAnyClass')~=true then return end
-            local spec
-            for _,row in ipairs(specs)do if same(get(U.struct(row,'Ability'),'GetClass'),cls) then spec=row;break end end
+            -- The cooked intro needs grounded movement. A preflight read sends no native request.
+            local grounded=get(asc,'GetGameplayTagCount',tag('CharacterState.Space.Ground'))
+            if type(grounded)~='number' or grounded<=0 then r.openWait='主将着地标记未确认';return end
+            local spec,unknown
+            for _,row in ipairs(specs)do
+                local other=get(U.struct(row,'Ability'),'GetClass')
+                if same(other,cls) then spec=row;break end
+                if not U.valid(other) then unknown=true end
+            end
+            local count=spec and U.struct(spec,'ActiveCount')
+            if (not spec and unknown) or (spec and (type(count)~='number' or count<0)) then
+                r.openWait='主将技能名单或激活次数不可读';return
+            end
+            r.openWait=nil
             r.opened=true
             local accepted
             local refused=false
             if spec then
-                local count=U.struct(spec,'ActiveCount')
-                if type(count)=='number' then
-                    if count>0 then accepted=true
-                    else
-                        local ok,result=call(asc,'TryActivateAbilityByClass',cls,false)
-                        accepted=ok and result==true;refused=ok and result==false
-                    end
+                if count>0 then accepted=true
+                else
+                    local ok,result=call(asc,'TryActivateAbilityByClass',cls,false)
+                    accepted=ok and result or nil;refused=ok and result==false
                 end
             else
                 local handle=U.struct(get(asc,'K2_GiveAbilityAndActivateOnce',cls,1,-1),'Handle')
@@ -950,8 +1095,22 @@ function Party.new(o)
                 refused=type(handle)=='number' and handle<=0
             end
             if refused and not r.introSeen and not r.introRetried then r.opened=false;r.introRetried=true;r.nextOpen=now+1 end
-            say('阿瑾爆脸转化 '..r.rows[1].name..' 原生技能受理='..tostring(accepted))
+            if not refused then r.introProbe={at=now+.5,last=now+2,why='爆脸请求后'} end
+            say('阿瑾爆脸转化 '..r.rows[1].name..' 原生技能受理='..(refused and 'false' or tostring(accepted)))
         end
+    end
+    local function readIntro(r,now)
+        local probe=r.introProbe
+        if not probe or now<probe.at then return end
+        local row=r.rows[1]
+        if not owned(row.actor,row.name,r) or (o.hp(row.actor) or 0)<=0 then r.introProbe=nil;return end
+        local ai=o.aiOf(row.actor)
+        local readable,montage=call(get(U.field(row.actor,'Mesh'),'GetAnimInstance'),'GetCurrentActiveMontage')
+        local foe=o.nativeTarget and o.nativeTarget(row.actor)
+        say('阿瑾主将回读 '..row.name..' '..probe.why..' 主将交战登记='..tostring(r.encounter~=nil)..' 原生起手钩子='..tostring(r.introSeen==true)
+            ..' AI='..tostring(text(U.struct(U.field(ai,'CurrentStateTag'),'TagName')))
+            ..' 锁敌='..(pathOf(foe) or '未读到')..' 当前动作='..(pathOf(montage) or (readable and '无' or '未读到')))
+        if now>=probe.last then r.introProbe=nil else probe.at=probe.last end
     end
     local function fieldEncounter(r,now)
         local lead=r.rows[1]
@@ -980,47 +1139,69 @@ function Party.new(o)
             r.idleSince=r.idleSince or now
             if now-r.idleSince>=1.5 then
                 r.encounter,r.entering,r.nextOpen=nil,nil,nil
+                r.openExpired,r.openWait=nil,nil
                 if r.blue then r.opened,r.openerRetried=nil,nil end
             end
         else r.idleSince=nil end
     end
-    local function formCopperTrios(world,now)
-        if #copperSingles<3 or copperAttempts>=3 or now<nextCopper then return end
-        copperAttempts=copperAttempts+1;nextCopper=now+1
-        local waiting={}
-        for _,row in ipairs(copperSingles) do
-            local a=row.actor;local key=U.key(a)
-            if key and not owners[key] and U.inWorld(a,world) and (o.hp(a) or 0)>0
-                and same(U.field(o.aiOf(a),'Pawn'),a) and not U.valid(U.field(a,'MobGroup')) then
-                local pos=point(o.location(a));local side=row.team
-                if pos and side then
-                    local batch=waiting[side] or {};waiting[side]=batch
-                    local rot=get(a,'K2_GetActorRotation');local yaw=rot and U.struct(rot,'Yaw')
-                    local angle=math.rad(type(yaw)=='number' and yaw or 0)*.5
-                    batch[#batch+1]={actor=a,path=row.class_path,transform={Translation=pos,
-                        Rotation={X=0,Y=0,Z=math.sin(angle),W=math.cos(angle)},Scale3D={X=1,Y=1,Z=1}}}
-                    if #batch==3 then
-                        local token={manualCopper=true}
-                        local ok=self:prepare(token,batch,world,side)
-                        if ok then ok=self:ready(token) and self:activated(token) end
-                        if not ok then self:abort(token) end
-                        waiting[side]=nil
+    local function copperSlot(row,world)
+        local a=row.actor
+        if not U.inWorld(a,world) or (o.hp(a) or 0)<=0 or not same(U.field(o.aiOf(a),'Pawn'),a) then return end
+        local group,read=U.field(a,'MobGroup')
+        local pos=point(o.location(a))
+        if not read or U.valid(group) or not pos then return end
+        local rot=get(a,'K2_GetActorRotation');local yaw=rot and U.struct(rot,'Yaw')
+        local angle=math.rad(type(yaw)=='number' and yaw or 0)*.5
+        return {actor=a,path=row.class_path,transform={Translation=pos,
+            Rotation={X=0,Y=0,Z=math.sin(angle),W=math.cos(angle)},Scale3D={X=1,Y=1,Z=1}}}
+    end
+    local function formCopperTrios(team,side,world,now)
+        if side.last and now>=side.last and now<side.due then return end
+        local batch,pending,failed={},0,false
+        for _,row in ipairs(side)do
+            local key=U.key(row.actor);local owner=owners[key]
+            if not owner or owner.retiring then pending=pending+1 end
+            local slot=key and not owner and copperSlot(row,world)
+            if slot then
+                batch[#batch+1]=slot
+                if #batch==3 then
+                    local token={manualCopper=true}
+                    if self:prepare(token,batch,world,team) and self:ready(token) and self:activated(token) then
+                        pending=pending-3
+                    else
+                        self:abort(token);failed=true
                     end
+                    batch={}
                 end
             end
         end
+        if pending<3 then copperSides[team]=nil;return end
+        if failed then side.retry=math.min(30,(side.retry or 2)*2)
+        else side.wait=math.min(8,(side.wait or .5)*2) end
+        side.last=now;side.due=now+(failed and side.retry or side.wait)
     end
     function self:tick()
-        if not alive or (not next(groups) and (#copperSingles<3 or copperAttempts>=3)) then return end
-        local current=U.key(o.world());if not current then return end
+        if not alive or (not next(groups) and not next(copperSides)) then return end
+        local world=o.world();local current=U.key(world);if not current then return end
         local now=clock()
-        if type(now)=='number' then formCopperTrios(o.world(),now) end
+        if type(now)=='number' then
+            for team,side in pairs(copperSides)do formCopperTrios(team,side,world,now)end
+        end
         for key in pairs(casts)do self:supporting(key)end
-        local pass
+        local pass,refreshManual
         for _,r in pairs(groups)do
             if not r.building then
                 if r.retiring or r.worldKey~=current then release(r,current)
                 elseif r.ready and type(now)=='number' then
+                    if r.checkManual and not cooling(r.manualCheckedAt,2) then
+                        r.manualCheckedAt=retryClock();r.checkManual=nil
+                        for _,row in ipairs(r.rows)do
+                            local bound=manualBinding(row.actor,row,r)
+                            if bound==false then release(r,current);refreshManual=true;break end
+                            if bound==nil then r.checkManual=true end
+                        end
+                        if r.retiring then goto nextGroup end
+                    end
                     if r.livingChecks and now>=(r.nextLivingCheck or 0) then
                         local verified,n,wanted=livingRoster(r)
                         r.livingChecks=r.livingChecks+1;r.nextLivingCheck=now+1
@@ -1044,10 +1225,12 @@ function Party.new(o)
                         if not next(r.healReadbacks) then r.healReadbacks=nil end
                     end
                     if r.ritual then r.ritual:tick(now) end
-                    opening(r,now);memberDeaths(r,now);receipts(r,now)
+                    opening(r,now);if r.introProbe then readIntro(r,now) end;memberDeaths(r,now);receipts(r,now)
                 end
             end
+            ::nextGroup::
         end
+        if refreshManual then self:roster(latestRows) end
     end
     function self:silence(gameThread)
         alive=false

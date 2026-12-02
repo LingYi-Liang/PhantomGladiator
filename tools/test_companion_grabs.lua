@@ -81,3 +81,27 @@ for i=1,16 do assert((reads[i] or 0)>=10) end
 squad:set('OFF');local before=total;squad:tick(list);assert(total==before)
 os.clock=originalClock
 print('PASS 16 existing followers, 60 seconds, at most two rescans per pass, no starvation; scans='..total)
+do
+    local backup='CompanionGrabBlockV1\t1\n'
+    local primary
+    file.read=function(path)if path:match('%.bak$') then return backup end;return primary end
+    local buddy,instance,ordinary=fighter('Late')
+    local cdo=buddy.AbilitySystemComponent.ActivatableAbilities.Items[1].Ability
+    local get=cdo.GetClass
+    local cls=get(cdo);local parent=cls.GetSuperStruct
+    list={{actor=buddy,team='companion'}}
+    for _,gap in ipairs({'class','parent','name'})do
+        primary=backup
+        local names=cls.GetFullName
+        if gap=='class' then cdo.GetClass=function()return nil end
+        elseif gap=='parent' then cls.GetSuperStruct=function()return nil end
+        else cls.GetFullName=function()error('one class read failed')end;cls.GetSuperStruct=function()return nil end end
+        local guard=policy.new(o);guard:tick(list)
+        cdo.GetClass,cls.GetSuperStruct,cls.GetFullName=get,parent,names
+        now=now+3;guard:tick(list)
+        assert(instance['Cooldown Data'][prop]==2 and ordinary['Cooldown Data'][prop]==7,'late '..gap..' was permanently excluded')
+        guard:silence(true);assert(instance['Cooldown Data'][prop]==7)
+    end
+    primary=nil;assert(policy.new(o).on,'an interrupted replacement must recover the saved grab switch')
+    primary='CompanionGrabBlockV1\t0\n';assert(not policy.new(o).on)
+end

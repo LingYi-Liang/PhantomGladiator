@@ -503,6 +503,7 @@ function Fun.new(options)
         return num(U.struct(U.field(U.field(actor,'AttributeSetBase'),field),'CurrentValue'))
     end
     local function checkTargets()
+        if not next(targets) then lastShachi=nil;return end
         local pawn=self.pawn
         local shachi=U.valid(pawn) and attribute(pawn,'Shachi') or nil
         for key,actor in pairs(targets)do
@@ -533,14 +534,16 @@ function Fun.new(options)
         checkHealth()
     end
     -- The loop runs while any feature is on. Its first two seconds log how often it ran.
-    local loopHandle
+    local loopHandle,loopGeneration=nil,0
     local function syncLoop()
         local want=self.alive and (self.on.SHACHI or self.on.DEFLECT or self.on.DODGE)
         if want and loopHandle==nil then
             if type(LoopInGameThreadWithDelay)~='function' then guardFail('缺少游戏线程循环接口');return end
+            loopGeneration=loopGeneration+1
+            local generation=loopGeneration
             local started,calls,reported,slow,lastError=clock(),0,false,0,nil
             local ok,handle=pcall(LoopInGameThreadWithDelay,1,function()
-                if not self.alive or loopHandle==nil then return end
+                if not self.alive or loopHandle==nil or generation~=loopGeneration then return end
                 local t=clock()
                 local fine,err=xpcall(frameTick,debug.traceback)
                 if not fine and lastError~=tostring(err) then lastError=tostring(err);say('逐帧检查失败: '..lastError) end
@@ -556,6 +559,7 @@ function Fun.new(options)
             say('逐帧检查已注册 handle='..tostring(handle))
         elseif not want and loopHandle~=nil then
             local handle=loopHandle;loopHandle=nil;frames={}
+            targets,targetHp,lastShachi,self.pawn={},{},nil,nil
             local ok,result=pcall(CancelDelayedAction,handle)
             say('逐帧检查已取消 调用='..tostring(ok)..' 返回='..tostring(result))
             self.guard.state='off';self.guard.message=''
@@ -583,22 +587,28 @@ function Fun.new(options)
         if not self.alive then return end
         if options.ready and not options.ready() then return end
         syncLoop()
+        if not self.on.SHACHI and (lock.key or not self.journalChecked) then
+            self.journalChecked=true
+            releaseShachi('开关未开启')
+        end
+        if not (self.on.SHACHI or self.on.DEFLECT or self.on.DODGE) then return end
         local pawn=options.getPlayer and options.getPlayer()
         self.pawn=U.valid(pawn) and pawn or nil
         local fresh,count={},0
-        for _,unit in ipairs(options.members and options.members() or {})do
-            local key=U.key(unit.actor);if key then fresh[key]=unit.actor;count=count+1 end
-        end
         -- The per-frame hit probe reads every unit's health: a one-on-one diagnostic (v0.36.4), stopped
         -- with more than four units on the field (50 would mean 50 health reads every frame).
-        if count>4 then fresh={} end
+        for _,unit in ipairs(options.members and options.members() or {})do
+            local key=U.key(unit.actor)
+            if key then
+                count=count+1
+                if count>4 then fresh={};break end
+                fresh[key]=unit.actor
+            end
+        end
         for key in pairs(targetHp)do if not fresh[key] then targetHp[key]=nil end end
         targets=fresh
         if self.on.SHACHI then
             if U.valid(pawn) then lockShachi(pawn) end
-        elseif lock.key or not self.journalChecked then
-            self.journalChecked=true
-            releaseShachi('开关未开启')
         end
         if self.on.DEFLECT or self.on.DODGE then
             if U.valid(pawn) then refreshPlayer(pawn) end

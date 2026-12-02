@@ -148,5 +148,23 @@ do
     assert(#matches==1 and stats.errors>0,'a partial native sweep can prove a child exists but cannot prove the roster is complete')
 end
 root.alive=false;enemy.alive=false
+do
+    local mobs='/PBZCombatAsset/ActorData/Mobs/'
+    local leng=mobs..'077_LengTu/BP_Monster_LengTu.BP_Monster_LengTu_C'
+    local helper=mobs..'044_PengMeng/BP_Monster_PengMeng_Axe_NPC.BP_Monster_PengMeng_Axe_NPC_C'
+    local helperClass=object(812,{full='BlueprintGeneratedClass '..helper,parent=base})
+    local boss=object(813,{outer=level,class=cls})
+    local pawn=object(814,{outer=level,class=helperClass,Owner=boss})
+    local passive=object(815,{SpawnedSummonInstances={},GetAvatarActorFromActorInfo=function()return boss end})
+    local scan=Links.new({getWorld=function()return world end,findAll=function()return {passive}end,
+        getNPCs=function(owned,visit)visit(pawn,'814');return {},true end})
+    local team={{actor=boss,team='blue',class_path=leng}}
+    local function link()local out=scan:scan(team);assert(#out==1);return out[1] end
+    assert(link().pendingMode)
+    passive.SpawnedSummonInstances={{Pawn=pawn,bPawnPending=false}};assert(link().pendingMode)
+    passive.SummonCombatTargetMode='EncounterSummons';assert(link().opposing and not link().pendingMode)
+    passive.SummonCombatTargetMode='InheritedHatred';assert(not link().opposing and not link().pendingMode)
+    passive.SummonCombatTargetMode=nil;team[1].class_path='/Test/Other.Other_C';assert(not link().pendingMode)
+end
 assert(#scanner:scan({{actor=root},{actor=enemy}})==0,'invalid owners must not be dereferenced or used to claim map actors')
 print('arena_summon_links: PASS (native list, false pending flag, exact owner, conflicts, world boundary, duplicate and invalid exclusions, summon combat side)')

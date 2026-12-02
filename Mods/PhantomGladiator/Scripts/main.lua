@@ -84,7 +84,7 @@ local function log(msg)
     elseif not runLogWarning then runLogWarning=true;print(MOD..' 独立运行日志写入未确认；UE4SS日志仍保留\n') end
 end
 if hookRegistry then hookRegistry.log=log end
-local BUILD = "v0.40.27"
+local BUILD = "v0.40.28"
 SpawnPolicy.loadTrials(Config.RuntimePath..'/spawn-trials.tsv',log)
 SpawnPolicy.enableAllCatalog()
 log('[SpawnPolicy] 用户开启全部目录尝试召唤；总量不设上限；运行时检查Actor继承和对象有效性')
@@ -929,10 +929,10 @@ end
 
 -- ---------- 扫描 ----------
 
-local function CollectNPCs(linkOwners)
-    local player = GetPlayerPawn()
-    local playerAddr = player and player:GetAddress() or nil
+local function CollectNPCs(linkOwners,visit)
+    local playerAddr = UEObserve.key(GetPlayerPawn())
     local result, seen, complete = {}, {}, true
+    local function address(pawn)return pawn:GetAddress()end
     for _, className in ipairs(Config.EnemyClasses or {"PBZCharacter_NPC"}) do
         local ok, found = pcall(FindAllOf, className)
         if ok and found~=nil and type(found)~='table' then
@@ -943,12 +943,16 @@ local function CollectNPCs(linkOwners)
         elseif found then
             for _, pawn in ipairs(found) do
                 if safeValid(pawn) then
-                    local addr = pawn:GetAddress()
-                    if addr ~= playerAddr and not seen[addr] then
-                        seen[addr] = true
-                        -- For summon discovery, run the name filter only after owner/instigator proof.
+                    local read,addr=pcall(address,pawn)
+                    local key=read and addr~=nil and tostring(addr)
+                    if not key then complete=false
+                    elseif key~=playerAddr and not seen[key] then
+                        seen[key]=true
                         if linkOwners then
-                            if not linkOwners[tostring(addr)] then result[#result+1]=pawn end
+                            if not linkOwners[key] then
+                                if not visit then result[#result+1]=pawn
+                                elseif UEObserve.valid(pawn) then visit(pawn,key) end
+                            end
                         elseif not IsExcluded(pawn) then result[#result+1]=pawn end
                     end
                 end
@@ -1569,11 +1573,19 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=function(actor)retur
     isStand=require('arena_stands').isStand,
     -- Kept in reserve by its summoner: hidden in game with its AI not started (冷荼's stand-by dolls show ai_state=None).
     dormant=function(actor)
-        if UEObserve.field(actor,'bHidden')~=true then return false end
-        local ai=GetAIComp(actor)
-        if not ai then return true end
-        local okTag,name=pcall(function()return FNameToString(ai.CurrentStateTag.TagName)end)
-        return okTag and (name=='None' or name=='')
+        local hidden=UEObserve.field(actor,'bHidden')
+        if type(hidden)~='boolean' then return nil end
+        if not hidden then return false end
+        local controller,read=UEObserve.field(actor,'Controller')
+        if not read then return nil end
+        if not UEObserve.valid(controller) then return true end
+        local ai,got=UEObserve.field(controller,'SGameAIComponent')
+        if not got then return nil end
+        if not UEObserve.valid(ai) then return true end
+        local tag=UEObserve.struct(UEObserve.field(ai,'CurrentStateTag'),'TagName')
+        if tag==nil then return nil end
+        local ok,name=pcall(function()return type(tag)=='string' and tag or tag:ToString()end)
+        if ok and type(name)=='string' then return name=='None' or name=='' end
     end,
     untargetable=function(actor)return arenaSupport:stageUntargetable(actor)end,
     preferredTargets=function(actor,team,currentKey)return arenaSupport.lionWave:preferred(actor,team,currentKey)end,
@@ -1592,6 +1604,12 @@ arena=ArenaController.new({catalog=npcCatalog,log=log,valid=function(actor)retur
         return true
     end,
     waitForTarget=function(actor,target)return arenaSupport.combatContinuity:wait(actor,target)end,
+    lengTuClass=require('lengtu_opening').path,
+    openLengTu=require('lengtu_opening').new({world=GetCurrentWorld,player=GetPlayerPawn,ai=GetAIComp,fname=FName,
+        text=FNameToString,log=log,paused=function()return freeCamera:isFrozen()end,
+        hostile=function(a,b)return ReadRelation(a,b)==HOSTILE end,
+        engage=ForceAttack,
+        hasTarget=function(a,b)return safeValid(b) and UEObserve.key(arenaSupport.hunNativeTarget(a))==UEObserve.key(b) end}),
     resumeIntent=function(actor)return arenaSupport.combatContinuity:resume(actor)end,
     maintainTarget=function(actor,target)return arenaSupport.combatContinuity:maintain(actor,target)end,
     isStoryTeamActor=function(actor)
@@ -2256,7 +2274,8 @@ function arenaSupport:discover(background)
             -- that already; logged once here if not (story_writes.lua says it once per class).
             if self.storyWrites then self.storyWrites:allowsUnit(link.class_path) end
             -- A helper that could not be taken out joins the team it fights for (arena_controller.lua aid).
-            local result=arena:adoptSummon(link.actor,link.parent,link.class_path,link.evidence,link.opposing and 'opposing' or nil)
+            local result=arena:adoptSummon(link.actor,link.parent,link.class_path,link.evidence,
+                link.pendingMode and 'pending' or link.opposing and 'opposing' or nil)
             if not result.ok then log('[SummonLinks] 接管未确认：'..tostring(result.message)) end
         end
     end
@@ -2705,6 +2724,7 @@ arenaSupport.companionPassage=require('companion_passage').new({log=log,path=Con
     mount=function(actor)return UEObserve.field(UEObserve.field(actor,'BP_SGameDriverComponent'),'DrivingVehicle')end})
 -- What a unit's card says (unit_rules.lua), and 琴女's 虚化, which nothing an NPC does can break (phantom_break.lua).
 arenaSupport.swordFormation=require('huashan_formation').new({world=GetCurrentWorld,statics=GetGameplayStatics,
+    nativeTarget=function(a)return arenaSupport.hunNativeTarget(a,true)end,
     ground=GroundZ,
     hp=GetHP,aiOf=GetAIComp,location=GetLocation,log=log,now=GameSeconds,retryClock=os.clock,inGameThread=IsInGameThread,
     opponent=function(actor)return arena:aggroOpponent(actor)end,
@@ -3011,7 +3031,10 @@ local function supportSteps(self)
         for _,entry in ipairs(tickMembers)do local key=UEObserve.key(entry.actor);if key then memberKeys[key]=true end end
         if onGround then onGround:prune(memberKeys) end
         spawnDifficulty:prune(memberKeys)
-        if self.matchReport then self.matchReport:forgetMissing(memberKeys) end
+        if self.matchReport then
+            self.matchReport:forgetMissing(memberKeys)
+            self.matchReport:retryWrite()
+        end
     end)
     step('aiDifficulty',function()aiDifficulty:tick()end)
     step('companionManager',function()

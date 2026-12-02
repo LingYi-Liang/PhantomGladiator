@@ -27,18 +27,23 @@ local function fixture(saved)
     local h={logs={},writes={},members={},files={},mounts={}}
     if saved then h.files['R/companion-passage.tsv']=saved end
     h.io={open=function(path,mode)
+        mode=mode:sub(1,1)
         if mode=='r'then
             local data=h.files[path];if not data then return nil end
             return {read=function()return data end,close=function()return true end}
         end
         if h.readOnly then return nil end
-        return {write=function(_,text)h.files[path]=text;return true end,close=function()return true end}
+        return {write=function(_,text)
+            if h.partial then h.files[path]=text:sub(1,4);return nil end
+            h.files[path]=text;return true end,close=function()return true end}
     end}
     h.player=object('BP_Renewal_Hun_C Player')
     h.player.CapsuleComponent=object('CapsuleComponent Player.CollisionCylinder',{type=PLAYER_CHANNEL,writes=0})
     function h.player.CapsuleComponent:GetCollisionObjectType()return self.type end
     function h.player.CapsuleComponent:SetCollisionResponseToChannel()self.writes=self.writes+1 end
-    h.mod=Passage.new({path='R',io=h.io,clock=function()return h.now or 0 end,log=function(s)h.logs[#h.logs+1]=s end,members=function()return h.members end,
+    local ops={remove=function(k)h.files[k]=nil;return true end,rename=function(a,b)
+        if h.files[a]==nil or h.files[b]~=nil then return nil end;h.files[b],h.files[a]=h.files[a],nil;return true end}
+    h.mod=Passage.new({path='R',io=h.io,os=ops,clock=function()return h.now or 0 end,log=function(s)h.logs[#h.logs+1]=s end,members=function()return h.members end,
         player=function()return h.player end,mount=function(actor)return h.mounts[actor]end})
     function h:logged(text)local n=0;for _,line in ipairs(self.logs)do if line:find(text,1,true)then n=n+1 end end;return n end
     return h
@@ -117,5 +122,31 @@ test('changing the player channel restores its old response; rejected writes bac
     print('MEASURE denied passage: writes in 12 seconds='..(#h.writes-tries))
     assert(#h.writes-tries<=6 and h.mod:status().applied==0)
     cap.stuck=false;h.now=45;h.mod:tick();assert(cap.responses[7]==0 and h.mod:status().applied==1)
+end)
+test('restoration waits for the original owner address after disabling passage',function()
+    local h=fixture();local a=npc('Companion',h);local cap=a.CapsuleComponent
+    cap.responses[PLAYER_CHANNEL]=1;h.members={{actor=a,team='companion'}};h.mod:tick()
+    local address=a.GetAddress;a.GetAddress=function()return nil end
+    assert(h.mod:set('OFF').ok and cap.responses[PLAYER_CHANNEL]==0)
+    a.GetAddress=address;h.now=2;h.mod:tick()
+    assert(cap.responses[PLAYER_CHANNEL]==1,'temporarily missing owner address discarded collision restoration')
+end)
+test('a failed settings write preserves the previous passage setting after restart',function()
+    local h=fixture();assert(h.mod:set('OFF').ok)
+    h.partial=true;assert(not h.mod:set('ON').ok)
+    assert(not fixture(h.files['R/companion-passage.tsv']).mod.on,'partial write destroyed the previous OFF setting')
+end)
+test('a rejected promotion keeps the valid OFF backup when the primary is corrupt',function()
+    local h=fixture()
+    local path='R/companion-passage.tsv';local saved='CompanionPassageV1\ton=0\r\n'
+    h.files[path],h.files[path..'.bak']='broken',saved
+    local opts={path='R',io=h.io,os={remove=function(k)h.files[k]=nil;return true end,
+        rename=function(a,b)
+            if a==path..'.tmp' or h.files[b] then return nil end
+            h.files[b],h.files[a]=h.files[a],nil;return true
+        end}}
+    local passage=Passage.new(opts)
+    assert(not passage.on and not passage:set('ON').ok)
+    assert(not Passage.new(opts).on and h.files[path..'.bak']==saved)
 end)
 print('companion passage: PASS '..n..' apply/readback/restore/switch/mount checks; walking through remains unverified in game')

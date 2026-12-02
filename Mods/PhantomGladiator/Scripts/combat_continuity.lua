@@ -137,6 +137,7 @@ function Continuity.new(options)
         if options.nativeOrder and options.nativeOrder(actor) then return true end
         if self:inExecution(actor)~=false then return true end
         local blocked=counts(actor,BUSY)
+        if blocked==true then return true,'perform' end
         if blocked~=false then return true end
         local mesh=U.field(actor,'Mesh')
         local got,anim=call(mesh,'GetAnimInstance')

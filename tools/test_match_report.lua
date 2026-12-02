@@ -81,3 +81,34 @@ assert(writes[3]:find('"counts":{"blue":90,"red":1}',1,true) and writes[3]:find(
     'the bound for a crowded side must still represent the other side and preserve total counts')
 assert(reads==67 and levelSamples==2)
 print('match_report: PASS (opening/readback, numeric provenance, ratio example, per-side caps, result-only save)')
+do
+    local now,reject,stored,attempts=0,false,nil,0
+    local r=Report.new({path='test',attributes=attributes,clock=function()return now end,
+        write=function(_,data)
+            attempts=attempts+1
+            if reject then return false end
+            stored=data;return true
+        end})
+    local team={{actor=blue,team='blue',slot=1,class_path=bluePath}}
+    assert(r:capture(team))
+    reject=true
+    assert(not r:finish({reason='completed',winner='blue'}))
+    reject=false
+    assert(not r:finish({reason='stopped',winner='red'}))
+    local function poll()
+        if r.retryWrite then r:retryWrite() end
+    end
+    for i=1,20 do now=i*.5;poll() end
+    assert(stored:find('"winner":"blue"',1,true),'the confirmed result was lost after a transient write failure')
+    assert(attempts==3)
+    reject=true;assert(not r:capture(team))
+    for _=1,120 do poll() end
+    assert(attempts==4)
+    reject=false;now=now+10;poll()
+    assert(attempts==5 and not stored:find('"result"',1,true))
+    reject=true;assert(not r:finish({reason='completed',winner='red'}))
+    reject=false;assert(r:capture(team))
+    now=now+20;poll()
+    assert(not stored:find('"result"',1,true),'a stale retry overwrote a newer opening')
+    print('PASS late opening and verdict writes recover; superseded snapshot never overwrites the next fight')
+end

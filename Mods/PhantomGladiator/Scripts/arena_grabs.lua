@@ -308,6 +308,19 @@ function Grabs.new(options)
     function self:sync(members,battleActive,force)
         local jadeReady=jade:sync(members,battleActive)
         if self.recovering and not restorePolicy() then return false end
+        -- A staged arena alone cannot enable grab policy. Companions can use it on the map.
+        if not battleActive then
+            local companion=false
+            for _,member in ipairs(members)do if member.team=='companion' then companion=true;break end end
+            if not companion then
+                if next(roots) then roots={} end
+                if self.heldText and self.heldText~='' then log('[NPCGrab] 场上无交战与随从，QTE 族闸解除') end
+                self.heldText=''
+                if next(self.records) then return restorePolicy() end
+                if self.signature then self.signature=nil;self.observed={};self.pairs={} end
+                return true
+            end
+        end
         local families,owners,signature,active=scope(members,battleActive,jadeReady)
         if not active then
             if next(self.records) then return restorePolicy() end

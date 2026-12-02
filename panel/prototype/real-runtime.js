@@ -185,7 +185,7 @@ const RealRuntime = (() => {
   let teamRev = null, session = "", catalogKey = "", lastSig = {}, iconsAt = 0, homesAt = 0;
   let toGame = new Map(), toShort = new Map(), poolRead = null;
   let selectionIds = new Map(), catalogSession = null, reportedSelection = null;
-  let catalogRequest = 0, catalogController = null;
+  let catalogRequest = 0, catalogController = null, catalogIdentity = "";
 
   // ---------- Native host ----------
   let rpcSeq = 0;
@@ -304,10 +304,10 @@ const RealRuntime = (() => {
         ids.set(String(u.id).toLowerCase(), name);
         if (u.class_path) ids.set(u.class_path.toLowerCase(), name);
         if (u.spawnable !== false) summonLimits[name] = Number(u.max_count) || 100;
+        const k = u.unit_shortcut;
+        if (k && k.key_code) unitKeys[name] = { code: k.key_code, mods: k.modifiers || 0, team: k.team || null, count: k.count || null };
       }
       short.set(u.id, name);
-      const k = u.unit_shortcut;
-      if (k && k.key_code) unitKeys[name] = { code: k.key_code, mods: k.modifiers || 0, team: k.team || null, count: k.count || null };
     }
     toGame = game;
     toShort = short;
@@ -457,8 +457,10 @@ const RealRuntime = (() => {
       reportedSelection = v.current_unit ? {path:String(v.current_unit), team:v.current_team, count:num("current_count")} : null;
       readSelection();
       const battle = yes("arena_battle_active") || v.arena_state === "battle_requested";
-      s.fight = s.summonQueue.relayStarted ? "fighting" : !battle ? "idle" : s.blue > 0 && s.red > 0 ? "fighting" : "ended";
       const reportedWinner = ["blue", "red", "draw"].includes(v.arena_winner) ? v.arena_winner : "";
+      const legacyEnd = !v.arena_winner && !s.unreadable && (!s.blue || !s.red);
+      const ended = Boolean(reportedWinner) || legacyEnd;
+      s.fight = s.summonQueue.relayStarted ? "fighting" : !battle ? "idle" : ended ? "ended" : "fighting";
       s.winner = s.fight === "ended" ? (reportedWinner || (s.blue ? "blue" : s.red ? "red" : "draw")) : "";
       s.cleanup = ["cleanup_pending", "restore_pending", "spawn_uncertain"].includes(v.arena_state) ? v.arena_state : "";
       const m = s.statMatch, base = v.stat_match_baseline_unit;
@@ -607,15 +609,25 @@ const RealRuntime = (() => {
     pruneJobs();
     // Waiting commands (queued, or handed over and not answered): a banner after QUEUE_STUCK_MS, at once for a leftover
     // command file, which holds them until it is cleared.
-    const waiting = [...updates.values()].filter(q => q.status === "queued" || q.status === "pending");
+    const summary = data.waiting_commands;
+    const waiting = summary ? [] : [...updates.values()].filter(q => q.status === "queued" || q.status === "pending");
+    const waitingCount = summary?.count ?? waiting.length;
     const code = data.transport_code || "";
-    if (online && waiting.length) {
-      const since = Math.min(...waiting.map(q => (q.created || Date.now() / 1000) * 1000));
-      s.queue = { count: waiting.length, since, code, detail: data.transport_error || "", stuck: code === "orphan_inbox" || Date.now() - since >= QUEUE_STUCK_MS };
+    if (online && waitingCount) {
+      const since = summary ? summary.oldest_created * 1000 : Math.min(...waiting.map(q => (q.created ?? Date.now() / 1000) * 1000));
+      s.queue = { count: waitingCount, since, code, detail: data.transport_error || "", stuck: code === "orphan_inbox" || Date.now() - since >= QUEUE_STUCK_MS };
     } else s.queue = null;
 
     // Catalog: once per session, after a scan, and when unit keys change.
-    const key = [g.game_session || "", data.catalog?.total || 0, v.unit_keys_revision || "", v.unit_keys_epoch || ""].join("|");
+    const identity = JSON.stringify([data.runtime_dir, csrf, s.arenaRosterSession, data.catalog_revision, data.catalog?.total || 0, data.catalog?.available]);
+    if (identity !== catalogIdentity) {
+      const hadCatalog = toGame.size > 0;
+      catalogIdentity = identity; catalogSession = null;
+      toGame.clear(); toShort.clear(); selectionIds.clear(); lineupPaths.clear();
+      s.synced = null; s.summonLimits = {}; s.unitKeys = {};
+      if (hadCatalog) emit({ type: "state", parts: new Set(["sel", "keys", "grid", "catalog"]) });
+    }
+    const key = [identity, v.unit_keys_revision || "", v.unit_keys_epoch || ""].join("|");
     if (key !== catalogKey) {
       catalogKey = key;
       loadCatalog().catch(() => { if (catalogKey === key) catalogKey = ""; });

@@ -13,25 +13,33 @@ local function generated(package)
     return package..'.'..package:match('[^/]+$')..'_C'
 end
 local GUI_CHAI=generated(MOBS..'060_GuiChai_Yellow/BP_Monster_GuiChai_Yellow_MoDao_LengTu')
+local LENGTU=generated(MOBS..'077_LengTu/BP_Monster_LengTu')
+local LENGTU_PREVIEW=generated(MOBS..'077_LengTu/BP_Monster_LengTu_Preview')
+local MENGHUA=generated(MOBS..'078_MengHua/BP_Monster_MengHua')
 local PARTNERS={
     [generated(MOBS..'079_XuKong/BP_Monster_XuKong')]={
-        teamBossName='虚空', paths={generated(MOBS..'078_MengHua/BP_Monster_MengHua')}},
+        teamBossName='虚空', summoner=MENGHUA, paths={MENGHUA}},
     [generated(MOBS..'071_XianZhe/BP_Monster_XianZhe')]={
         teamBossName='弦者', paths={generated(MOBS..'065_ChiLian_P2/BP_Monster_ChiLian_P2')}},
     -- These six LengTu helpers use DelayUntilNextTick before the partner lookup.
     [generated(MOBS..'044_PengMeng/BP_Monster_PengMeng_Axe_NPC')]={
-        nextTick=true, paths={generated(MOBS..'043_Scavenger/BP_Monster_Scavenger_LengTu')}},
-    [generated(MOBS..'034_EMei/BP_Monster_EMei_Sword_NPC')]={nextTick=true, paths={GUI_CHAI}},
-    [generated(MOBS..'035_HuaShan/BP_Monster_HuaShan_Blue_NPC')]={nextTick=true, paths={GUI_CHAI}},
+        nextTick=true, summoner=LENGTU, paths={generated(MOBS..'043_Scavenger/BP_Monster_Scavenger_LengTu')}},
+    [generated(MOBS..'034_EMei/BP_Monster_EMei_Sword_NPC')]={nextTick=true, summoner=LENGTU, paths={GUI_CHAI}},
+    [generated(MOBS..'035_HuaShan/BP_Monster_HuaShan_Blue_NPC')]={nextTick=true, summoner=LENGTU, paths={GUI_CHAI}},
     [generated(MOBS..'FengXueDaoKe/BP_Monster_FengXueDaoKe_NPC')]={
-        nextTick=true, paths={
+        nextTick=true, summoner=LENGTU, paths={
             generated(MOBS..'YuDing_00/BP_Monster_FemaleVessel_YuDing_LengTu'),
             generated(MOBS..'YuBi/BP_Monster_YuBi_LengTu')}},
     [generated('/Game/RenewalContent/Actors/Mobs/Normal/BP_Monster_LionDancer_P2_NPC')]={
-        nextTick=true, paths={generated(MOBS..'FemaleDoll/BP_Monster_FemaleDoll_Golden_LengTu')}},
+        nextTick=true, summoner=LENGTU, paths={generated(MOBS..'FemaleDoll/BP_Monster_FemaleDoll_Golden_LengTu')}},
     [generated(MOBS..'047_LeiDang/BP_Monster_LeiDang_NPC')]={
-        nextTick=true, paths={generated(MOBS..'077_LengTu/BP_Monster_LengTu')}},
+        nextTick=true, summoner=LENGTU, paths={LENGTU}},
 }
+function Standalone.waitsForSummonMode(parent,child)
+    local config=PARTNERS[child]
+    return config~=nil and config.summoner~=nil and
+        (config.summoner==parent or (config.summoner==LENGTU and parent==LENGTU_PREVIEW))
+end
 local SHORT={}
 for path in pairs(PARTNERS)do SHORT[path:match('%.([^%.]+)$')]=true end
 

@@ -183,6 +183,26 @@ test('clearing settings restores a false entry and removes a newly added one',fu
     assert(store[boolean]==false and store[absent]==nil,'restore the original map entries')
     h.restore()
 end)
+test('temporary identity and component gaps preserve original map entries',function()
+    local field='近距离进攻概率'
+    for _,gap in ipairs({'name','address','component','replace'})do
+        local h=harness();local actor,comp,_,values=h.unit('SameFighter',true,{[field]=.4})
+        assert(h.send('R1',field..'\t1\n').ok);h.step();assert(values[field]==1)
+        local name,address=actor.GetFullName,actor.GetAddress
+        if gap=='name' then actor.GetFullName=function()return nil end
+        elseif gap=='address' then actor.GetAddress=function()return nil end
+        else actor.comp=nil end
+        h.step()
+        assert(h.send('R2','').ok);h.step()
+        actor.GetFullName,actor.GetAddress,actor.comp=name,address,comp
+        if gap=='replace' then
+            local _,newComp,controller,newValues=h.unit('Replacement',true,{[field]=.7})
+            table.remove(h.members);actor.comp=newComp;controller.Pawn=actor
+            h.step();assert(newValues[field]==.7)
+        else h.step();assert(values[field]==.4,gap) end
+        h.restore()
+    end
+end)
 
 test('a failed restoration keeps the original for the next attempt',function()
     local h=harness()

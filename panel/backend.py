@@ -308,7 +308,9 @@ def parse_binding(value):
     return {'key_code':vk,'modifiers':mods if vk else 0}
 
 def binding_token(value):
-    entry=parse_binding(value)
+    return parsed_binding_token(parse_binding(value))
+
+def parsed_binding_token(entry):
     return f"VK_{entry['key_code']}_MOD_{entry['modifiers']}" if entry['key_code'] else 'UNBOUND'
 
 def binding_system_owner(vk,mods):
@@ -423,6 +425,8 @@ class Bridge:
         self.disk_lock = threading.Lock()
         self.disk_cache = None
         self.catalog_summary_cache = None
+        self.catalog_revision = 0
+        self.saved_key_cache = None
         self.transport_error = None
         database_path = self.runtime / "panel_queue.sqlite3"
         lock_path = self.runtime / "panel.lock"
@@ -964,6 +968,9 @@ class Bridge:
                        inventory_errors=catalog.get('inventory_errors',[]),configured_count=catalog.get('configured_count',0))
         if (self._summary_metadata(self._summary_files()) == key[0]
                 and (contents is None or self._summary_contents(files) == contents)):
+            if (not cached or contents != cached[3] or summary['partial'] != cached[2]['partial']
+                    or (contents is None and key != cached[0])):
+                self.catalog_revision += 1
             self.catalog_summary_cache = (key, now, copy.deepcopy(summary), contents)
         return summary
 
@@ -1813,7 +1820,12 @@ class Bridge:
             if name=='function-keybinds.tsv':primary_present=present
             if source is not None:
                 try:
-                    parsed,revision=parse_saved(source)
+                    cached=self.saved_key_cache
+                    if cached is None or source!=cached[0]:
+                        parsed,revision=parse_saved(source)
+                        self.saved_key_cache=(source,parsed,revision)
+                    else:
+                        _,parsed,revision=cached
                     for action,entry in parsed.items():bindings[action].update(entry)
                     loaded=True;break
                 except (ValueError,TypeError) as error:errors.append(str(error))
@@ -1834,7 +1846,7 @@ class Bridge:
         epoch=values.get('function_keys_epoch','')
         confirmed=bool(game['online'] and values.get('function_keys_schema') in FUNCTION_KEY_SCHEMAS and epoch and values.get('function_keys_revision')==str(revision))
         for name,entry in bindings.items():
-            entry['active']=bool(confirmed and entry['key_code'] and values.get('key_'+name)==binding_token({'key_code':entry['key_code'],'modifiers':entry['modifiers']}))
+            entry['active']=bool(confirmed and entry['key_code'] and values.get('key_'+name)==parsed_binding_token(entry))
             if entry['key_code'] and not entry['active']:entry['message']='等待游戏端确认绑定'
         state,_=read_keys('function-keybinds-state.tsv')
         if state and confirmed:
@@ -2148,6 +2160,8 @@ class Bridge:
         watch_ids = list(dict.fromkeys(watch_ids))
         with self.lock:
             rows = self.db.execute("SELECT * FROM public_commands ORDER BY id DESC LIMIT 100").fetchall()
+            waiting = self.db.execute("SELECT COUNT(*) AS count, MIN(created) AS oldest_created "
+                                      "FROM commands WHERE state IN ('pending','inflight')").fetchone()
             watched = self.db.execute('SELECT * FROM public_commands WHERE id IN (' + ','.join('?' for _ in watch_ids) + ') ORDER BY id', watch_ids).fetchall() if watch_ids else []
             game = self.game_status()
             try:
@@ -2158,7 +2172,8 @@ class Bridge:
             summon_transit = self._summon_transit(game.get("game_session"), self._summon_epoch(game))
             return {"schema_version": 1, "stat_match_supported": True, "runtime_dir": str(self.runtime), "game": game,
                     "summon_queue_transit": summon_transit, "monster_pools": self._pool_status(game),
-                    "catalog": catalog_summary, "queue": [self._command_row(row) for row in reversed(rows)],
+                    "catalog": catalog_summary, "catalog_revision": self.catalog_revision,
+                    "queue": [self._command_row(row) for row in reversed(rows)], "waiting_commands": dict(waiting),
                     "local_audio": self.local_audio.snapshot()if self.local_audio else {"supported":False},
                     "watched_commands": [self._command_row(row) for row in watched],
                     "keybinds": keys["active"], "requested_keybinds": keys["requested"],

@@ -489,6 +489,54 @@ local function withOs(fs)
     return { remove = fs.remove, rename = fs.rename }
 end
 local JOURNAL_PATH = "runtime/command-journal.tsv"
+for _,fault in ipairs({'corrupt-write','corrupt-inbox','torn-write','promote'})do
+    test('recovery interruption preserves previous execution: '..fault,function()
+        local fs,calls=filesystem(),0
+        local native=withOs(fs)
+        local spawn=function()calls=calls+1;return {ok=true,spawned_count=1,message='spawned'} end
+        deliver(fs,command('original'));create(fs,spawn,{os=native}):tick();assert(calls==1)
+        fs.files[JOURNAL_PATH]=fs.files[JOURNAL_PATH]..(fault=='torn-write' and 'torn' or 'bad record\n')
+        local open,rename=fs.open,native.rename
+        local armed=true
+        fs.open=function(path,mode)
+            if armed and fault=='corrupt-inbox' and path=='runtime/inbox.tsv' and mode=='rb' then
+                armed=false;return nil,'temporarily locked',13
+            end
+            local f,msg,code=open(path,mode)
+            if armed and (fault=='corrupt-write' or fault=='torn-write') and mode=='wb' and path:find('command-journal',1,true) then
+                armed=false;f.write=function()return nil,'disk unavailable' end
+            end
+            return f,msg,code
+        end
+        native.rename=function(from,to)
+            if armed and fault=='promote' and to==JOURNAL_PATH then armed=false;return nil,'temporarily locked' end
+            return rename(from,to)
+        end
+        create(fs,spawn,{os=native})
+        local restart=create(fs,spawn,{os=native});restart:tick();restart:tick()
+        local ack=fs.files['runtime/ack.tsv']
+        assert(calls==1,fault..' repeated a completed spawn: '..calls)
+        assert(ack:match(fault=='torn-write' and '^original\tok\t' or '^original\tuncertain\t'),ack)
+        deliver(fs,command('fresh'));restart:tick();assert(calls==2)
+    end)
+end
+test('unchanged completed inbox avoids repeated ACK writes; lost ACK is rebuilt',function()
+    local fs,calls,writes=filesystem(),0,0
+    local open=fs.open
+    fs.open=function(path,mode)
+        if path=='runtime/ack.tsv' and mode=='wb' then writes=writes+1 end
+        return open(path,mode)
+    end
+    local bridge=create(fs,function()calls=calls+1;return {ok=true,message='done',spawned_count=1} end)
+    deliver(fs,command('keep'));for i=1,240 do bridge:tick() end
+    print('ACK measure: 240 polls, writes='..writes..', spawns='..calls)
+    assert(calls==1 and writes==1)
+    for _,bad in ipairs({'','truncated'})do
+        fs.files['runtime/ack.tsv']=bad;bridge:tick()
+        assert(fs.files['runtime/ack.tsv']=='keep\tok\tdone\t1\n' and calls==1)
+    end
+    assert(writes==3)
+end)
 
 test("a journal line cut off by a crash is dropped: a cut start runs, a cut completion answers uncertain", function()
     local fs, calls, lines = filesystem(), 0, {}

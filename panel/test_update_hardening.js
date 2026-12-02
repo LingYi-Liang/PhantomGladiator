@@ -79,6 +79,16 @@ for (const lang of ["zh", "en"]) {
   assert(context.helpMenuHTML().includes("v0.40.13"), "older hosts fall back to app version");
 }
 vm.runInContext(fs.readFileSync(path.join(__dirname, "prototype/preview-notes.js"), "utf8"), context);
+for (const [version, entry] of Object.entries(context.window.PG_PREVIEW_NOTES)) {
+  const parts = [...entry.added, ...entry.combat, ...entry.fixes].flat();
+  context.S.appVersion = version;
+  context.S.expectedBuild = "v" + version + "-beta-" + Math.max(...parts.map(part => part.since));
+  for (const lang of ["zh", "en"]) {
+    i18n.set(lang);
+    const html = context.installedNotesHTML();
+    assert(html.includes(entry.title[lang]) && html.includes(parts[0][lang]), "installed notes for " + version + " " + lang);
+  }
+}
 context.S.appVersion = "0.40.18";
 context.S.expectedBuild = "v0.40.18-beta-6";
 context.window.PG_CHANGELOG = [{version: "0.40.18", date: "2026-11-20", notes: {zh: ["STABLE_HISTORY"], en: ["STABLE_HISTORY"]}}];

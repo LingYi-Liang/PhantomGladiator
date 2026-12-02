@@ -56,6 +56,20 @@ local function fixture(config)
 end
 
 local f = fixture()
+do
+    local h=fixture();local actor=object({});local probes=0
+    function actor:GetComponentByClass()probes=probes+1;return nil end
+    h.npcs[2]=actor
+    local old=StaticFindObject
+    StaticFindObject=function()return object({})end
+    h.mode:on()
+    for _=1,240 do h.mode:tick() end
+    assert(probes<75 and h.fc.override==1 and #h.hm.HatredList==1)
+    actor['Faction Component']=faction(2);actor.BP_PBZHatredManagerComponent=hatred({h.player,h.other},true)
+    h.mode:tick()
+    assert(actor['Faction Component'].override==1 and #actor.BP_PBZHatredManagerComponent.HatredList==1)
+    assert(h.mode:off().ok);StaticFindObject=old
+end
 local initial=f.mode:tick()
 assert(initial.enabled_requested==false and initial.player_can_be_hatred_readback==true)
 assert(f.fc.override==nil and #f.hm.HatredList==2,'initial off observation must not write neutrality or remove hatred')

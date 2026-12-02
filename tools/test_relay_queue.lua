@@ -1,13 +1,19 @@
+package.path='Mods/PhantomGladiator/Scripts/?.lua;'..package.path
 local Queue=dofile('Mods/PhantomGladiator/Scripts/summon_queue.lua')
 local function fixture()
     local h={now=0,files={},calls={},began=0,world='A',ready=true,state={blue_count=0,red_count=0,blue_unreadable=0,red_unreadable=0,battle_active=false},hp=137}
     local fs={open=function(path,mode)
+        mode=mode:sub(1,1)
         if mode=='w' and h.failSave then return nil end
         if mode=='r' and not h.files[path] then return nil end
         local value=h.files[path]
-        return {read=function()return value end,write=function(_,s)value=s;return true end,close=function()if mode=='w' then h.files[path]=value end;return true end}
+        return {read=function()return value end,write=function(_,s)
+            if h.partial then value=s:sub(1,5);return nil end
+            value=s;return true end,close=function()if mode=='w' then h.files[path]=value end;return true end}
     end}
-    h.options={path='fixture',io=fs,now=function()return h.now end,
+    local ops={remove=function(k)h.files[k]=nil;return true end,rename=function(a,b)
+        if h.files[a]==nil or h.files[b]~=nil then return nil end;h.files[b],h.files[a]=h.files[a],nil;return true end}
+    h.options={path='fixture',io=fs,os=ops,now=function()return h.now end,
         session=function()return {game_session=h.world,game_ready=h.ready}end,state=function()return h.state end,
         begin=function()h.began=h.began+1;h.state.battle_active=true;return {ok=true}end,
         pending=function(enabled,blue,red)h.pending={enabled,blue,red}end,
@@ -21,12 +27,38 @@ local function fixture()
     function h.mode(mode,blue,red)h.q.enabled=false;assert(h.q:configure(mode,250,blue or 1,red or 1).ok);h.q.enabled=true end
     return h
 end
+for _,fault in ipairs({'refused','interrupted','readback'}) do
+    local h=fixture()
+    local path='fixture/summon-queue-settings.tsv'
+    local saved='SummonQueueSettingsV1\tWAVE\t1950\t2\t4\r\n'
+    h.files[path]='broken';h.files[path..'.bak']=saved
+    local q=Queue.new(h.options)
+    assert(q.mode=='WAVE' and q.intervalMs==1950 and q.redSlots==4)
+    local rename=h.options.os.rename
+    h.options.os.rename=function(a,b)
+        if a==path..'.tmp' and b==path then
+            if fault=='interrupted' then error('power loss before promotion') end
+            if fault=='refused' then return nil,'file locked' end
+            assert(rename(a,b));h.files[b]='incomplete';return true
+        end
+        return rename(a,b)
+    end
+    local ok,result=pcall(q.configure,q,'TIMED',250,3,3)
+    assert((fault=='interrupted' and not ok) or (ok and not result.ok))
+    q=Queue.new(h.options)
+    assert(q.mode=='WAVE' and q.intervalMs==1950 and q.redSlots==4 and h.files[path..'.bak']==saved,fault)
+    h.options.os.rename=rename
+    assert(q:configure('SINGLE',700,1,1).ok and Queue.new(h.options).mode=='SINGLE')
+    assert(h.files[path..'.bak']==saved and h.files[path..'.invalid.tmp']==nil)
+end
 do
     local h=fixture();assert(h.q:configure('TIMED',1250,3,3).ok)
     assert(h.q:enqueue('A','blue',1).ok and h.q:enqueue('B','red',1).ok)
     h.q:tick();h.now=1.249;h.q:tick();assert(#h.calls==1);h.now=1.25;h.q:tick();assert(#h.calls==2)
     h.failSave=true;assert(not h.q:configure('TIMED',50,3,3).ok and h.q.intervalMs==1250)
     h.failSave=false;local loaded=Queue.new(h.options);assert(loaded.intervalMs==1250 and not loaded.enabled)
+    h.partial=true;assert(not h.q:configure('TIMED',50,3,3).ok);h.partial=false
+    assert(Queue.new(h.options).intervalMs==1250,'partial save destroyed the last queue settings')
     for _,bad in ipairs({0,49,600001,0/0,math.huge})do assert(not h.q:configure('TIMED',bad,3,3).ok)end
     h.q:cancel('stop');assert(h.q.nextAt==h.now)
 end

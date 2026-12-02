@@ -11,15 +11,20 @@ function Queue.new(options)
     local fs=options.io or io
     local path=options.path and options.path..'/summon-queue-settings.tsv'
     local function valid(mode,ms,blue,red)return MODES[mode] and integer(ms,50,600000) and integer(blue,1,100) and integer(red,1,100) end
-    local function read()
-        local f=path and fs.open(path,'r');if not f then return nil end
-        local text=f:read('*a');f:close();return text
-    end
-    do
-        local mode,ms,blue,red=(read() or ''):match('^SummonQueueSettingsV1\t(%u+)\t(%d+)\t(%d+)\t(%d+)\r?\n$')
+    local files=path and require('companion_profile')
+    local function decode(text)
+        if not text or #text>128 then return end
+        local mode,ms,blue,red=text:match('^SummonQueueSettingsV1\t(%u+)\t(%d+)\t(%d+)\t(%d+)\r?\n$')
         ms,blue,red=tonumber(ms),tonumber(blue),tonumber(red)
-        if valid(mode,ms,blue,red) then self.mode,self.intervalMs,self.blueSlots,self.redSlots=mode,ms,blue,red end
+        if valid(mode,ms,blue,red) then return mode,ms,blue,red end
     end
+    local function loadSettings(file)
+        local mode,ms,blue,red=decode(files.read(file,128,fs))
+        if not mode then return false end
+        self.mode,self.intervalMs,self.blueSlots,self.redSlots=mode,ms,blue,red
+        return true
+    end
+    if path and not loadSettings(path) then loadSettings(path..'.bak') end
     function self:isRelay()return self.mode~='TIMED' end
     function self:reserves()
         local counts={blue=0,red=0}
@@ -36,9 +41,8 @@ function Queue.new(options)
             return {ok=false,message='请先关闭排队，再切换模式或每批人数；关闭会取消候补'}
         end
         local text=string.format('SummonQueueSettingsV1\t%s\t%d\t%d\t%d\n',mode,ms,blue,red)
-        if path then
-            local f=fs.open(path,'w');local wrote=f and f:write(text);local closed=f and f:close()
-            if not wrote or not closed or read()~=text then return {ok=false,message='排队设置保存未确认，旧设置继续生效'} end
+        if path and not files.write(path,text,fs,options.os,decode) then
+            return {ok=false,message='排队设置保存未确认，旧设置继续生效'}
         end
         self.mode,self.intervalMs,self.blueSlots,self.redSlots=mode,ms,blue,red
         if self.lastDone then self.nextAt=self.lastDone+ms/1000 end

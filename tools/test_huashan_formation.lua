@@ -140,7 +140,7 @@ local opts={world=function()return worldNow end,statics=function()return statics
 local manage=Party.new(opts)
 local function fighter(path,position)
     local actor=instance(path,world)
-    actor.hp=100;actor.tags={};actor.at=position
+    actor.hp=100;actor.tags={['CharacterState.Space.Ground']=1};actor.at=position
     actor.Controller=object('Controller',world);actor.Controller.Pawn=actor
     actor.ai=instance('/Script/SGameAI.SGameAIComponent',actor.Controller);actor.ai.AIController=actor.Controller;actor.ai.Pawn=actor;actor.ai.BlackboardComponent=object('BB',actor.Controller)
     actor.ai.SpawnedAIScripts={}

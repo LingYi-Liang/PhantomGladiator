@@ -26,6 +26,10 @@ local AI_LIB='/Script/SGameAI.Default__SGameAIFunctionLibrary'
 local BB_LIB='/Script/AIModule.Default__AIBlueprintHelperLibrary'
 local ABILITY_LIB='/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary'
 Combos.PAIRS={{name='铁鬼+玉妖',classes={'BP_Monster_TieGui_C','BP_Monster_Yuu_C'}}}
+local roles={}
+for _,pair in ipairs(Combos.PAIRS)do
+    for side,name in ipairs(pair.classes)do roles[name]={pair=pair,side=side} end
+end
 Combos.paths={
     gateTieGui='/PBZCombatAsset/ActorData/Mobs/LuanShi/Ability/TieGui/Abilities/GA_TieGui_AllOutAttack.GA_TieGui_AllOutAttack_C:K2_CanActivateAbility',
     gateYuu='/PBZCombatAsset/ActorData/Mobs/046_Yuu/Abilities/GA_Yuu_AllOutAttack.GA_Yuu_AllOutAttack_C:K2_CanActivateAbility',
@@ -155,17 +159,23 @@ function Combos.new(options)
     end
     local function eligible(actor,entry)
         if not entry or entry.link.retiring or not alive(actor) or not alive(entry.partner) then return false end
-        if entry.link.team~='companion' then return true end
-        local enemy=companionEnemy(actor)
-        return enemy~=nil and enemy==companionEnemy(entry.partner) and boundPartner(actor,entry.partner) and boundPartner(entry.partner,actor)
+        if entry.link.team=='companion' then
+            local enemy=companionEnemy(actor)
+            if not enemy or enemy~=companionEnemy(entry.partner) then return false end
+        end
+        -- A native tree may have replaced its Vehicle after the previous support tick.
+        local own,other=U.key(actor),U.key(entry.partner)
+        if not own or not other then return false end
+        local checked=entry.link.partnerSet
+        if checked[own] and not boundPartner(actor,entry.partner) then checked[own]=false end
+        if checked[other] and not boundPartner(entry.partner,actor) then checked[other]=false end
+        return checked[own]==true and checked[other]==true
     end
     function self.onGate(context,info)
         if not self.alive or not self.enabled or not next(members) then return nil end
         local actor=avatarOf(context,info)
         local entry=actor and members[U.key(actor)]
         if not eligible(actor,entry) then return nil end
-        -- Never before the partner key reads back: the picked tree would wait on the empty key for good.
-        if entry.link.partnerSet[U.key(actor)]~=true or (entry.link.team=='companion' and entry.link.partnerSet[U.key(entry.partner)]~=true) then return nil end
         self.gates=self.gates+1
         local ability=U.unwrap(context)
         local where=U.valid(ability) and className(ability) or '?'
@@ -226,7 +236,7 @@ function Combos.new(options)
         if not U.valid(task) then return nil end
         local pawn=U.field(task,'ControlledPawn')
         local entry=U.valid(pawn) and members[U.key(pawn)]
-        if not eligible(pawn,entry) or entry.link.partnerSet[U.key(pawn)]~=true or entry.link.partnerSet[U.key(entry.partner)]~=true then return nil end
+        if not eligible(pawn,entry) then return nil end
         local tree=U.field(task,'TreeAsset')
         assign(pawn,entry.partner,U.valid(tree) and nameOf(tree) or nil)
         return nil
@@ -334,16 +344,18 @@ function Combos.new(options)
         for path,hook in pairs(hooks)do pcall(UnregisterHook,path,hook.pre,hook.post);hooks[path]=nil end
     end
 
-    local function link(pair,team,a,b,key,enemy)
+    local function link(pair,team,a,b,key,enemy,treeReceipt)
         retry:reset()
-        links[key]={key=key,pair=pair,team=team,a=a,b=b,partnerSet={},ownedKeys={},trees={}}
+        links[key]={key=key,pair=pair,team=team,a=a,b=b,names={nameOf(a),nameOf(b)},partnerSet={},ownedKeys={},trees={}}
         seenGate={}
         members[U.key(a)]={link=links[key],partner=b};members[U.key(b)]={link=links[key],partner=a}
         self.linked=self.linked+1
         installHooks()
         holdPartners(links[key])
         local target=team=='companion' and ('；共同敌人='..tostring(nameOf(enemy) or className(enemy))) or ''
-        say(string.format('连携 %s 队伍=%s：%s + %s；%s%s',pair.name,team,className(a),className(b),prepareTrees(),target))
+        treeReceipt=treeReceipt or prepareTrees()
+        say(string.format('连携 %s 队伍=%s：%s + %s；%s%s',pair.name,team,className(a),className(b),treeReceipt,target))
+        return treeReceipt
     end
     local function unlink(key,reason)
         local record=links[key]
@@ -351,12 +363,15 @@ function Combos.new(options)
         record.retiring=true
         for address,entry in pairs(members)do if entry.link==record then members[address]=nil end end
         local done=true
-        for _,actor in ipairs({record.a,record.b})do
+        for index,actor in ipairs({record.a,record.b})do
             local address=U.key(actor)
             if address and record.ownedKeys[address] and U.valid(actor) then
-                local ok,note=setPartner(actor,nil,record.ownedKeys[address])
-                if ok then record.ownedKeys[address]=nil else done=false end
-                sayOften('解除时核对搭档键 单位='..className(actor)..' '..note)
+                local name=nameOf(actor)
+                if not record.names[index] or name==record.names[index] then
+                    local ok,note=setPartner(actor,nil,record.ownedKeys[address])
+                    if ok then record.ownedKeys[address]=nil else done=false end
+                    sayOften('解除时核对搭档键 单位='..className(actor)..' '..note)
+                elseif not name then done=false end
             end
         end
         if not done then return end
@@ -364,59 +379,86 @@ function Combos.new(options)
         say(string.format('解除连携 %s（%s）放行=%d 分派=%d',record.pair.name,reason,self.gates,self.assigned))
     end
 
+    local function collectMember(groups,member)
+        local actor=member.actor
+        local name=type(member.class_path)=='string' and member.class_path:match('%.([^%.]+)$')
+        if name and not roles[name] then return end
+        local role=roles[className(actor)]
+        local key=role and U.key(actor)
+        if not key then return end
+        local bucket,target=member.team,nil
+        if bucket=='companion' then
+            bucket,target=companionEnemy(actor)
+            if not bucket then return end
+        end
+        local byPair=groups[role.pair] or {};groups[role.pair]=byPair
+        local group=byPair[bucket]
+        if not group then
+            group={{},{},byKey={},team=member.team,target=target}
+            byPair[bucket]=group
+        end
+        if group.byKey[key] then return end
+        local row={actor=actor,key=key,living=alive(actor)}
+        group.byKey[key]=row
+        table.insert(group[role.side],row)
+    end
+    local function replaced(old,actor,savedName)
+        if not U.valid(old) then return true end
+        local name=nameOf(actor)
+        return savedName and name and name~=savedName
+    end
+    local function pairMembers(pair,group,keep)
+        local function match(a,b)
+            a.used,b.used=true,true
+            keep[a.key..':'..b.key]={pair,group.team,a.actor,b.actor,group.target}
+        end
+        local function retain(livingOnly)
+            for _,a in ipairs(group[1])do
+                local old=members[a.key]
+                local b=old and group.byKey[U.key(old.partner)]
+                if b and not a.used and not b.used and (not livingOnly or a.living and b.living) then match(a,b) end
+            end
+        end
+        -- Keep every surviving duo stable as the roster changes. Only free live partners may fill a vacancy.
+        retain(true)
+        local j=1
+        for _,a in ipairs(group[1])do
+            if a.living and not a.used then
+                local b=group[2][j]
+                while b and (not b.living or b.used) do j=j+1;b=group[2][j] end
+                if not b then break end
+                match(a,b);j=j+1
+            end
+        end
+        -- Without a replacement, keep the existing arena duo available for native revival.
+        retain(false)
+    end
     function self:tick()
         if not self.alive then return end
         local keep={}
         if self.enabled then
-            local byTeam={}
             local groups={}
             local fighting=options.fighting()
             for _,member in ipairs(options.members())do
-                if fighting and (member.team=='blue' or member.team=='red') and not member.reserve and U.valid(member.actor) then
-                    local team=byTeam[member.team] or {}
-                    byTeam[member.team]=team
-                    local name=className(member.actor)
-                    if not team[name] or (not alive(team[name]) and alive(member.actor)) then team[name]=member.actor end
-                elseif member.team=='companion' and not member.reserve and not member.stand and not member.aid and U.valid(member.actor) then
-                    local cls=className(member.actor)
-                    for _,pair in ipairs(Combos.PAIRS)do
-                        local side=cls==pair.classes[1] and 1 or cls==pair.classes[2] and 2
-                        local enemy,target
-                        if side then enemy,target=companionEnemy(member.actor) end
-                        if enemy then
-                            groups[pair]=groups[pair] or {}
-                            local group=groups[pair][enemy] or {{},{},target=target}
-                            groups[pair][enemy]=group
-                            table.insert(group[side],member.actor)
-                        end
-                    end
+                if not member.reserve and not member.stand and not member.aid
+                    and (member.team=='companion' or fighting and (member.team=='blue' or member.team=='red')) then
+                    collectMember(groups,member)
                 end
             end
-            for teamName,team in pairs(byTeam)do
-                for _,pair in ipairs(Combos.PAIRS)do
-                    local a,b=team[pair.classes[1]],team[pair.classes[2]]
-                    if a and b then
-                        local key=tostring(U.key(a))..':'..tostring(U.key(b))
-                        keep[key]={pair,teamName,a,b}
-                    end
-                end
-            end
-            for pair,enemies in pairs(groups)do
-                for _,group in pairs(enemies)do
-                    for i=1,math.min(#group[1],#group[2])do
-                        local a,b=group[1][i],group[2][i]
-                        keep[U.key(a)..':'..U.key(b)]={pair,'companion',a,b,group.target}
-                    end
-                end
+            for pair,buckets in pairs(groups)do
+                for _,group in pairs(buckets)do pairMembers(pair,group,keep) end
             end
         end
         for key,record in pairs(links)do
-            if record.retiring or not keep[key] or record.team~=keep[key][2] then
+            local current=keep[key]
+            if record.retiring or not current or record.team~=current[2]
+                or replaced(record.a,current[3],record.names[1]) or replaced(record.b,current[4],record.names[2]) then
                 unlink(key,self.enabled and '战斗结束或单位离场' or '开关已关')
             end
         end
+        local treeReceipt
         for key,p in pairs(keep)do
-            if not links[key] then link(p[1],p[2],p[3],p[4],key,p[5])
+            if not links[key] then treeReceipt=link(p[1],p[2],p[3],p[4],key,p[5],treeReceipt)
             elseif not links[key].retiring then installHooks();holdPartners(links[key]);watchTrees(links[key]) end
         end
         if next(keep) then checkDispatched() end
