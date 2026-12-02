@@ -1,351 +1,393 @@
 {
-  "version": "0.40.27",
-  "modBuild": "v0.40.27",
-  "date": "2026-11-30T18:14:58+08:00",
-  "size": 109712188,
-  "sha256": "3ff8adf26b70250cf06c6d68a23f6603800a23b1071d21d4c5999e0aa378fbfe",
+  "version": "0.40.28",
+  "modBuild": "v0.40.28",
+  "date": "2026-12-03T06:03:17+08:00",
+  "size": 109731579,
+  "sha256": "70bcfa5a92a96c7cff47ed48189dfd0704f55a25cacfc38d8ff1f175347100a4",
   "notes": {
     "zh": [
-      "阵容收藏、透明置顶操作条与随从投技",
+      "擂台判胜、原版编队与流畅性改进",
       "新增内容",
-      "在「最近一场对局」中可以收藏普通对局的开场阵容。从「阵容收藏」预览双方角色、数量、单体或带队选择以及数值模式，再确认摆场。弟子、祭品和护卫由对应主将带出，不会再单独召唤一遍。",
-      "顶栏和「设置 → 外观」可切换透明置顶操作条。窗口化或无边框游戏中，可以查看召唤选择和双方人数，召唤、开战或召回随从。按钮之间的空白可直接点击下方窗口。拖动状态区可移动，重新打开会记住位置。",
-      "操作条会短暂显示游戏回执。例如三名随从只有两名到位，会显示「召回到位 2/3」。排队召唤会显示已进入队列。",
-      "「设置 → 外观」可以选本机 PNG、JPEG 或 BMP 图片作为背景。助手在本机保存副本，重新打开仍然生效；点「移除背景」即可恢复主题。",
+      "本次更新集中在对战调整与问题修复。",
       "对战调整",
-      "随从全局设置新增「禁用随从投技」，默认关闭。开启后限制随从发起新的抓取，已经开始的动作可以播完。同名红蓝擂台单位和随从处决沿用各自设置。",
-      "开启投技限制时，新随从登场仍会立即检查。已在场随从分轮复查技能列表，每次维护最多复查两名，已生效的冷却单独续期。",
+      "开启观战免仇恨时，对持续读不到的阵营或仇恨信息降低重试频率。新召唤的角色仍会立即检查。",
+      "查找原生召唤物时合并了重复的地图角色检查。随从安静待机时也会减少对全图召唤技能的搜索，进入战斗或发现新出生的角色时立即复查。",
+      "普通擂台没有进入木桩阶段的烈焰时，木桩逻辑会跳过逐人查血。烈焰中途入场及随从在地图遇到烈焰时仍能接续原版流程。",
+      "摆场尚未开战且没有随从时，投技模块跳过全场查血。关闭趣味战斗开关时跳过逐人检查，没有监测目标时也会停止逐帧读取玩家杀气。",
+      "同一侧有多对铁鬼和玉妖时，各对能保留自己的搭档。名单重排或搭档被替换时会重新核对，减少对无关角色的检查。",
+      "两支队伍同时带出剧情帮手时，核对待定成员归属会复用当前名单，减少反复遍历全场。",
       "问题修复",
-      "重赛中途召唤失败，会保留原阵容和已到场数量。点「继续」会先核对当前地图的名册，再补缺少的角色。召唤结果未确认时保留方案，供核对后重新摆场。",
-      "开启定时排队时，结算页会直接说明关闭排队后才能重赛。场上暂时没有单位但仍有召唤排队，或上次清理尚待收尾时，置顶条和主面板现在都能取消排队或继续清理。",
-      "关闭投技限制时，如果暂时读不到技能实例的身份，助手会保留还原记录。重新确认是同一实例后，再归还原冷却和时间戳。"
+      "修复神医谢秋冬在剧情祭阵中十人到场却无法开战的两条已复现路径。已有的出生标签会保留，祭品按原版仪式登记；若编队最终失败，会继续回收这次未完成的队伍。",
+      "冷荼在擂台第一阶段因开场演出标记而与对手互等时，可以对有效敌人发起原版进战请求。开场保护照常保留，对手等第一波可以攻击的召唤物出现后再接战。",
+      "七星剑阵大师兄带队时，如果出生标签准备失败，助手会指出出问题的队员。首次回收未完成时，会继续核对并清理这支队伍的未激活角色。",
+      "阿瑾带队开场时，会等主将着地、原版技能可读后再尝试爆脸。随从上一场一直没有起手机会时，下次交战仍可尝试；已受理的转化保留一次。",
+      "活铜人三拳阵、玉面郎君、绝望剑意、剑阵版红衣女剑客和小雪带队召唤失败时，助手会继续回收这次召唤留下的角色。清理完成后可重新召唤开战，场上其他队伍会保留。",
+      "在同一侧手动放置三名活铜人·拳时，个别铜人准备得慢也会等齐后成阵，无需再放一个角色触发。",
+      "七星剑阵的白衣弟子倒下时，出生器若暂时读不到该弟子，助手会等绑定恢复。确认仍是本组阵亡弟子后，再向大师兄的原版阵亡处理补送通知。",
+      "谢秋冬在剧情祭阵中还有祭品却没播悬空动作时，助手会等原版技能可辨认后，再尝试恢复动作。已有技能晚就绪时也能接上。",
+      "修复部分内测版在助手里打开更新公告时无法显示内容的问题。",
+      "一方全灭、另一方最后一人的血量或重生结果还没确认时，擂台会等到结果明确才判胜。助手、计时和最近一场对局使用同一结果。",
+      "冷荼的剧情帮手即使先出生、稍后才确定攻击哪一方，也不会提前占用冷荼一方的存活名额。等待确认期间仍可随主将清场。",
+      "谢秋冬的剧情祭阵运行中，短暂读不到主将身份时会保留仪式和祭品，恢复后继续。",
+      "神医先倒下时，解除存活祭品的禁战和受击保护会等状态恢复后逐项确认，并保留祭品入阵前已有的层数。",
+      "清空自定义 AI 参数时，即使中途曾短暂读不到角色名或 AI 组件，也能为原来的角色恢复修改前的数值。",
+      "手放的活铜人已经组成三拳阵后，再召其他角色时，即使有一次读不到铜人的编队，也会保留原阵和出生器。",
+      "冷荼的备用人偶暂时读不到显隐状态时，不会提前接战或被算成胜者。开场或结算战报若暂时写不进磁盘，助手会补存最近一场。",
+      "修复指令记录损坏、恢复时又遇到读写失败后，同一条召唤可能重复出兵的问题。已完成指令的回执只在内容丢失或变化时重写。",
+      "同一会话重新连上游戏或目录等量换卡后，助手会重新同步可选角色。同名条目不会盖掉当前卡片的快捷键。解除绑定后，稍早的编辑不会把旧键绑回；若解除失败或未确认，面板会显示结果。",
+      "指令积压超过 100 条时，等待数量和最早等待时间涵盖整个队列。已保存的功能键也会减少重复解析，仍逐轮核对游戏是否已绑定。",
+      "随从投技的技能类型晚读到时会重新识别。关闭穿过随从时，若一时读不到胶囊所属角色，会等身份确认再恢复原碰撞。",
+      "排队召唤和穿过随从的设置保存中断后，重新启动时可恢复上一份有效设置。",
+      "快速关闭再开启自动格挡后，旧一轮迟到的回调不会再多按一次格挡。",
+      "AI 行为参数标明哪些权重属于玩家近战起手、远程起手或靠近时的反应。把某项格挡权重设为零仅影响这一项反应，角色的其他格挡招式仍可使用。"
     ],
     "en": [
-      "Saved lineups, floating controls and companion grabs",
-      "What's new",
-      "Save a regular match’s opening lineup from Latest Match. Open Saved Lineups to preview both teams, fighter counts, solo or entourage choices and the stat mode before placing them. Disciples, offerings and guards arrive with their leader and are counted only once.",
-      "Open Floating Controls from the top bar or Settings → Appearance. In windowed or borderless mode you can see your summon selection and team counts, summon fighters, start a match or recall companions. Click through the gaps to the window underneath. Drag the status area to move the toolbar. It remembers its position.",
-      "The toolbar briefly shows the game’s response to each action. A partial recall shows how many companions arrived, for example 2/3. A queued summon is marked as queued.",
-      "Choose a local PNG, JPEG or BMP as your background in Settings → Appearance. The assistant keeps a copy on your PC for the next launch. Select Remove Background to return to the theme.",
+      "Arena results, native formations and performance",
+      "What’s new",
+      "This update focuses on combat adjustments and fixes.",
       "Combat adjustments",
-      "Companion settings now offer Disable Companion Grabs, off by default. Enable it to restrict new grab attacks by companions. Moves already in progress can finish. Arena fighters of the same class and companion executions retain their own settings.",
-      "New companions are checked as they enter. Existing companions take turns refreshing their grab ability lists, up to two per maintenance pass. Active cooldown restrictions renew independently.",
+      "When spectator aggro protection is on, it checks unreadable faction and threat data less often. Newly summoned fighters are still checked immediately.",
+      "Summon discovery now checks each unrelated map NPC’s identity once per sweep. Idle companions need fewer map-wide ability scans. Combat or a newly detected child triggers a fresh check.",
+      "The pole mechanic skips fighter-by-fighter health checks in ordinary arena matches. It still responds if the lion dancer enters later or a companion encounters one on the map.",
+      "Staging an arena without companions skips the grab system’s fighter health scans. Disabled combat features skip roster checks, and their hit monitor stops reading player Sha-Chi every frame when it has no targets.",
+      "Multiple Iron Fiend and Jade Dancer pairs on the same side can keep separate partners. Changes to the roster or to a native partner are checked before further orders. Unrelated fighters need fewer checks.",
+      "Story helper registration reuses the current roster index when several helpers are waiting for a team assignment.",
       "Fixes",
-      "If a summon fails during a rematch, the assistant keeps the intended lineup and confirmed arrivals. Resume checks the current map’s roster before filling missing places. An unconfirmed outcome keeps the plan available for inspection before starting over.",
-      "The results page now shows when the timed summon queue must be turned off before a rematch. Both the floating toolbar and the main panel let you cancel queued requests on an empty field or finish an incomplete cleanup.",
-      "Turning off the grab restriction now keeps its restoration record if an ability instance is temporarily unreadable. Once the same instance is confirmed, its original cooldown and timestamp are restored."
+      "Fixed two cases where Xie Qiudong and his nine attendants appeared but the ritual prevented the match from starting. Offering registration preserves existing spawn tags. If setup fails, cleanup retries for that party.",
+      "Leng Tu can now enter combat against an eligible arena opponent when her first-phase performance flag stalls the opening. She keeps her native protection, and her opponent can engage the first targetable summon when it appears.",
+      "If the Seven Stars chief disciple’s squad fails to initialize, the summon result identifies the affected member. Cleanup retries for that specific group if any unactivated fighters remain.",
+      "Jin waits for grounded movement and readable ability state before attempting her opening transformation. If she never had an opportunity in a companion encounter, she can try in the next one. An accepted transformation is not repeated.",
+      "If setup fails for a bronze fist trio or a party led by Jade-Face, Sword of Despair, the formation swordswoman or Xue, cleanup now retries for that party. You can summon again and start the match without clearing other fighters.",
+      "When you place three bronze fist fighters on the same side, they can form their trio once the last fighter is ready. You no longer need to place another unit to trigger it.",
+      "If a fallen white-robed disciple’s spawner briefly loses track of them, the assistant waits for the binding to return. It then confirms the same disciple is still down before notifying the chief disciple’s native script.",
+      "If Xie Qiudong still has offerings but his hover animation is missing, the assistant waits until it can identify his ritual ability. An existing ability that becomes ready late can now resume the animation.",
+      "Fixed an issue that prevented the assistant from displaying update notes for some preview builds.",
+      "When one side falls and the last opponent’s health or revival is still pending, the arena waits before declaring the result. The assistant, clock and match report use the same outcome.",
+      "Leng Tu’s story helpers no longer count as survivors on her side while their native allegiance is still loading. Clearing their summoner also clears helpers awaiting confirmation.",
+      "Xie Qiudong’s active ritual now keeps its offerings and timer if the game briefly stops reporting his identity.",
+      "If Xie Qiudong falls first, cleanup now verifies each surviving offering’s combat and hit-protection flags, retrying late reads and preserving stacks it had before the ritual.",
+      "Clearing custom AI parameters now restores the fighter’s original values even if its name or AI component was briefly unavailable.",
+      "Once manually placed bronze fist fighters form a trio, summoning another unit no longer dismantles their group and spawners after a single missed group read.",
+      "If a reserve puppet’s visibility is briefly unknown, it waits before joining combat or deciding the winner. Opening and result reports retry a temporary save failure for the latest match.",
+      "An interrupted recovery of a damaged command journal can no longer repeat a completed summon. A completed receipt is rewritten only if it is missing or has changed.",
+      "Reconnecting or replacing catalog entries without changing the count refreshes the unit picker. Cards show the shortcut for the unit they actually summon. Pending edits no longer undo key removal. Failed or unconfirmed removals are reported.",
+      "Queue counts and oldest wait times now cover the entire backlog, including more than 100 commands. Saved function keys are parsed less often while live bindings are still checked each poll.",
+      "The companion grab switch recognizes abilities whose class loads late. Turning off companion passage waits for capsule ownership to become readable before restoring the original collision response.",
+      "Interrupted saves of summon queue and companion passage settings retain the last valid settings on restart.",
+      "Quickly switching auto-deflect off and back on no longer lets a delayed callback from the previous run send an extra input.",
+      "AI settings now identify reactions to a player starting a melee attack, starting a ranged attack, or approaching. Setting one block weight to zero applies to that reaction. Other native blocks remain available."
     ]
   },
   "downloads": [
     {
       "id": "cn1",
-      "url": "https://ghfast.top/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.27/PhantomGladiator-0.40.27-win64.zip"
+      "url": "https://ghfast.top/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.28/PhantomGladiator-0.40.28-win64.zip"
     },
     {
       "id": "cn2",
-      "url": "https://gh-proxy.com/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.27/PhantomGladiator-0.40.27-win64.zip"
+      "url": "https://gh-proxy.com/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.28/PhantomGladiator-0.40.28-win64.zip"
     },
     {
       "id": "github",
-      "url": "https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.27/PhantomGladiator-0.40.27-win64.zip"
+      "url": "https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.28/PhantomGladiator-0.40.28-win64.zip"
     }
   ],
   "parts": {
     "sources": [
       {
         "id": "fastly",
-        "url": "https://fastly.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.27/"
+        "url": "https://fastly.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.28/"
       },
       {
         "id": "gcore",
-        "url": "https://gcore.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.27/"
+        "url": "https://gcore.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.28/"
       },
       {
         "id": "testingcf",
-        "url": "https://testingcf.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.27/"
+        "url": "https://testingcf.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.28/"
       },
       {
         "id": "cdn",
-        "url": "https://cdn.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.27/"
+        "url": "https://cdn.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.28/"
       },
       {
         "id": "ghfast",
-        "url": "https://ghfast.top/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.27/"
+        "url": "https://ghfast.top/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.28/"
       },
       {
         "id": "ghproxy",
-        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.27/"
+        "url": "https://gh-proxy.com/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.28/"
       },
       {
         "id": "github",
-        "url": "https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.27/"
+        "url": "https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.28/"
       }
     ],
     "files": [
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.000",
+        "name": "PhantomGladiator-0.40.28-win64.zip.000",
         "size": 2097152,
-        "sha256": "37e91cb6c547c10aaa27bea833c83fcf0ae82c3ac93b314245d7f26ba4a526b5"
+        "sha256": "9a93f7a847e3dbba7ba19fd0c96a28f7f7437dd9cfb30ae789b8d1022eacf7e7"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.001",
+        "name": "PhantomGladiator-0.40.28-win64.zip.001",
         "size": 2097152,
         "sha256": "c73deec4b4fb45ba6d82365511a58fe6f01b24aaffcc10b118ee20c7ac7cb01d"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.002",
+        "name": "PhantomGladiator-0.40.28-win64.zip.002",
         "size": 2097152,
         "sha256": "019cf2363bb6cbfb7dd580f867fecd8626961a0e48e0a5c5bfe70c0799d11397"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.003",
+        "name": "PhantomGladiator-0.40.28-win64.zip.003",
         "size": 2097152,
         "sha256": "6a965ad3e73d88a600f7b72ee823c7e642710ab62d1daf8c74af91456bd62926"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.004",
+        "name": "PhantomGladiator-0.40.28-win64.zip.004",
         "size": 2097152,
         "sha256": "9be51d24081cbd1d922cf2be24360ae85f7b32d060306e36148f6b827dcd8053"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.005",
+        "name": "PhantomGladiator-0.40.28-win64.zip.005",
         "size": 2097152,
         "sha256": "f355bcdad63e0f4f9de90dd2798c465cd212dab7b7a0bb92342691b429dd0c71"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.006",
+        "name": "PhantomGladiator-0.40.28-win64.zip.006",
         "size": 2097152,
         "sha256": "b974d41a473ad2c0654525216f0e8069508849eff08581eb0af544f80d0e8039"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.007",
+        "name": "PhantomGladiator-0.40.28-win64.zip.007",
         "size": 2097152,
         "sha256": "3652f83d5d4a0fa61cd590f5e5df0127e461a3d9d38f4b73ddbd201cd01a5cae"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.008",
+        "name": "PhantomGladiator-0.40.28-win64.zip.008",
         "size": 2097152,
         "sha256": "4cbb590fc3c99de44d0eb5f57a821cd01b938b607ffaf638b5ae02bf8e916322"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.009",
+        "name": "PhantomGladiator-0.40.28-win64.zip.009",
         "size": 2097152,
         "sha256": "e0d0126edc2eb0c9aca1342207cadb71485dcabbe8a2d51ed55034582e1282a5"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.010",
+        "name": "PhantomGladiator-0.40.28-win64.zip.010",
         "size": 2097152,
         "sha256": "695ec58b15995d701f801555168708acbde99997d74b559658687564c18763a4"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.011",
+        "name": "PhantomGladiator-0.40.28-win64.zip.011",
         "size": 2097152,
         "sha256": "50eb470c5ec7ae273ed1cb0338e3decb1d4b0ca47141766c3f6e9fb093fb5bb5"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.012",
+        "name": "PhantomGladiator-0.40.28-win64.zip.012",
         "size": 2097152,
         "sha256": "0d8185bca0983cc8bd22201dec42bda10ececfa998500c97c3230870d28d7fbe"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.013",
+        "name": "PhantomGladiator-0.40.28-win64.zip.013",
         "size": 2097152,
         "sha256": "e498700578c437b9331e9f454d1563633004aa98cf76cb2ff5438bd3ed0f932f"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.014",
+        "name": "PhantomGladiator-0.40.28-win64.zip.014",
         "size": 2097152,
         "sha256": "713a264787c3df7212d5cc851cdda2a68c2f3779177d218db7af9b15db8af6f6"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.015",
+        "name": "PhantomGladiator-0.40.28-win64.zip.015",
         "size": 2097152,
         "sha256": "9358ca8f1818d1b00c92038d11ab6166a54e49608177ffcf89beb351a0ff5d3e"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.016",
+        "name": "PhantomGladiator-0.40.28-win64.zip.016",
         "size": 2097152,
         "sha256": "210f4c53f5f80064a4450e243cee04464ba15712164b9f76d1b4e61fc3a55781"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.017",
+        "name": "PhantomGladiator-0.40.28-win64.zip.017",
         "size": 2097152,
         "sha256": "5ad9021a4272cf5c953216825a82f4e84f39708a6a5a1752a20601c78b68d517"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.018",
+        "name": "PhantomGladiator-0.40.28-win64.zip.018",
         "size": 2097152,
         "sha256": "7667f1460a68d4f73485226ebb93beadd61b89229f28ef6f4df4a3e21dd16113"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.019",
+        "name": "PhantomGladiator-0.40.28-win64.zip.019",
         "size": 2097152,
         "sha256": "d073c6f145664edc1993861079ca84d972ae57d7f745d8dad738d8e9baf0a041"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.020",
+        "name": "PhantomGladiator-0.40.28-win64.zip.020",
         "size": 2097152,
         "sha256": "d7c90fd8b6903b0c3fed2d800dbb918cade2e2cbb25134283c1eaab6670194c9"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.021",
+        "name": "PhantomGladiator-0.40.28-win64.zip.021",
         "size": 2097152,
         "sha256": "fe239490a74cd0ec9bac15969e29851cb46701d0a7f397ec353e8c661176645f"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.022",
+        "name": "PhantomGladiator-0.40.28-win64.zip.022",
         "size": 2097152,
         "sha256": "40dee9e0551e0259e04550eb7156f28ac6bedb80523f23befe9a0134a3643f45"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.023",
+        "name": "PhantomGladiator-0.40.28-win64.zip.023",
         "size": 2097152,
         "sha256": "63b2693cf0fb3f18fc9ec1628278c2df5f5b041ec162432306b4854ef2f08150"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.024",
+        "name": "PhantomGladiator-0.40.28-win64.zip.024",
         "size": 2097152,
         "sha256": "739c0105fb4d84bde1213d2729d200afaa91f5192cca2cb0ea700c5fe22f56ed"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.025",
+        "name": "PhantomGladiator-0.40.28-win64.zip.025",
         "size": 2097152,
         "sha256": "0a9a5116da7500b47d075966d6c90d0b666550de6bb0aa4f1713220fd40ee081"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.026",
+        "name": "PhantomGladiator-0.40.28-win64.zip.026",
         "size": 2097152,
         "sha256": "96051b3ec01e4b3e645a4d0f1ddf7c408c2bc389dff9517962ca5627bec22606"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.027",
+        "name": "PhantomGladiator-0.40.28-win64.zip.027",
         "size": 2097152,
         "sha256": "a425b132b312fcb6d2f9f7a5703185abdd7dde0c2e0fbace649f9391c031f35e"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.028",
+        "name": "PhantomGladiator-0.40.28-win64.zip.028",
         "size": 2097152,
         "sha256": "de617153ebffa517a2c841ba2d1921342aa96fec44b3c221c38b0810b2f15fef"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.029",
+        "name": "PhantomGladiator-0.40.28-win64.zip.029",
         "size": 2097152,
         "sha256": "bd75e2646f7482026de87288593fd0a5c9ef3bae5a1903a755fa053012410836"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.030",
+        "name": "PhantomGladiator-0.40.28-win64.zip.030",
         "size": 2097152,
         "sha256": "5142edc2294dc5cb8fec2cd6c091b53c4b1eac26ac31aa93ab8232f0300e54c6"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.031",
+        "name": "PhantomGladiator-0.40.28-win64.zip.031",
         "size": 2097152,
         "sha256": "bc902c59e2049bd25102622f335921bc7c872918d9b0ebbab2d5d496cbb71679"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.032",
+        "name": "PhantomGladiator-0.40.28-win64.zip.032",
         "size": 2097152,
         "sha256": "5e75a2b1aedac2fdfee9fea63f6b98f2fb12d869c728b913d8f31700c3f8e445"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.033",
+        "name": "PhantomGladiator-0.40.28-win64.zip.033",
         "size": 2097152,
         "sha256": "da5fc86c5de80a44c2f02b0d44040f5599e7ab95b796ef9a4a3b50942d2eb47a"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.034",
+        "name": "PhantomGladiator-0.40.28-win64.zip.034",
         "size": 2097152,
         "sha256": "0c2000654364a6360e4013941deefb88c5fdd456d9b838f206067e8039fc1faa"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.035",
+        "name": "PhantomGladiator-0.40.28-win64.zip.035",
         "size": 2097152,
         "sha256": "87d56c7a36e7c6af218b5ac15e646722e467c8017ab25c9a23a64a7f869882cc"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.036",
+        "name": "PhantomGladiator-0.40.28-win64.zip.036",
         "size": 2097152,
         "sha256": "cfa00b2b0bf9f96bcde97881bb7d330b660f9ab72c39f14deaefe44fd43bc710"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.037",
+        "name": "PhantomGladiator-0.40.28-win64.zip.037",
         "size": 2097152,
         "sha256": "c25f00af5f02d4a7a219d23f076db36c5ac568a61c61b27c0f8809a8c19dbd51"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.038",
+        "name": "PhantomGladiator-0.40.28-win64.zip.038",
         "size": 2097152,
         "sha256": "c8dc0a176c54ce49590567600e0afe0f43673b3d7912057d5fcdb649ae995928"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.039",
+        "name": "PhantomGladiator-0.40.28-win64.zip.039",
         "size": 2097152,
         "sha256": "af5be499448229bd2b7324006b9e7806f71a0d0c682865aeb1214d6db1179ac1"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.040",
+        "name": "PhantomGladiator-0.40.28-win64.zip.040",
         "size": 2097152,
         "sha256": "bfa8b7960976645d4e1440feb5ae05d9a21381ebcd39ccf7f46c2f1f2ca669ab"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.041",
+        "name": "PhantomGladiator-0.40.28-win64.zip.041",
         "size": 2097152,
-        "sha256": "64d51b052b2e36b6981ffd884226e50a6cb85a88270c3ecb3e73f2342678aba1"
+        "sha256": "e7d16cd186fe3afafb43445dabea1d14f281f1ac226d9ce84991fb3613d44bf6"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.042",
+        "name": "PhantomGladiator-0.40.28-win64.zip.042",
         "size": 2097152,
-        "sha256": "077853f199fc0aa8cd8f0509390673f0b657a770a28cb6b444e3d89ce50ef8ed"
+        "sha256": "0842527bd3db61363a0714b48cae46fe6acd48334b435092be8fbc316253fc3c"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.043",
+        "name": "PhantomGladiator-0.40.28-win64.zip.043",
         "size": 2097152,
-        "sha256": "b859d20cd9d7f0c796d04550ac0e776bbb2defc0c21da9a0cae299b4f4ecc49d"
+        "sha256": "8a628c4b156804b542323bf245fe011a5c9d50de6eb695cf8f7d4379c5d4c645"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.044",
+        "name": "PhantomGladiator-0.40.28-win64.zip.044",
         "size": 2097152,
-        "sha256": "e3a4f61c05f48362c694eb388916a267688992dd331624f82a542cb6d92f3a36"
+        "sha256": "4eff53aba3720a8ecbf98b7bddbe293d978765bf01b1ea518b995850f77b946a"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.045",
+        "name": "PhantomGladiator-0.40.28-win64.zip.045",
         "size": 2097152,
-        "sha256": "e456ee249b6599160e45b97f1d43e4832c631ca074fe9beebacdc26a8f89d232"
+        "sha256": "a25d163b507f794d475d0e07e0fc700e10a71bdb968035fa16f8e2cb4bac2b98"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.046",
+        "name": "PhantomGladiator-0.40.28-win64.zip.046",
         "size": 2097152,
-        "sha256": "e88b4458ce3534ebb6532e581e00634d586534809d76a8e94b0f15315ac0f3ec"
+        "sha256": "8a9c2368ffa89fd72d386f8356c45f195adf3d771f6fec82032cb4a48e4555b7"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.047",
+        "name": "PhantomGladiator-0.40.28-win64.zip.047",
         "size": 2097152,
-        "sha256": "18d303530ab053873562442e2c03b80697dfb7ec4224a43b4cad952597b91f75"
+        "sha256": "1b694f9b20cb916cea5207cfcb81b5bffc4ae545a315e51fb1bed2134ba14e18"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.048",
+        "name": "PhantomGladiator-0.40.28-win64.zip.048",
         "size": 2097152,
-        "sha256": "5478b3e6689034f412d2c85d0c047c7313ccfe26a00bb073e9775fdc023e8e6b"
+        "sha256": "e83b3a12d9cfe68ca510bcf91c4b757a13bdb034245d31e37d3786d85f708cca"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.049",
+        "name": "PhantomGladiator-0.40.28-win64.zip.049",
         "size": 2097152,
-        "sha256": "53c487915a8d3c3c0c1f26bc7637e517bd78ca5034dff7de49717372b6928b12"
+        "sha256": "027a57c45bb638dc02a0da115801c9f597d212b481ad12001ff0869e3d5edf12"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.050",
+        "name": "PhantomGladiator-0.40.28-win64.zip.050",
         "size": 2097152,
-        "sha256": "68e0f978be5aeb5ad095ae2fc7f0b44ab346617c8bbfde9c80431ea54d3dd53d"
+        "sha256": "8eed80fc8cdcf321eed5248c82c367370e1e4674a9b779ddc019708bd35f19ce"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.051",
+        "name": "PhantomGladiator-0.40.28-win64.zip.051",
         "size": 2097152,
-        "sha256": "dcff2a4b2ae42b1bf10fc7fb92af5c5a9988ed091fdde9d58171d79f8622431f"
+        "sha256": "eea2ca0882918e26d1449370b2fed081d22721f33e2c453696015448e8a4051a"
       },
       {
-        "name": "PhantomGladiator-0.40.27-win64.zip.052",
-        "size": 660284,
-        "sha256": "e0e2f08f7d6e08854f40509f1cd63fa694bf5358775d5c777b909bd8d67a39f0"
+        "name": "PhantomGladiator-0.40.28-win64.zip.052",
+        "size": 679675,
+        "sha256": "a77900c492e9965a43e6bfd8d6a7be4e877fbb555d6f23557c2c49bd52e30298"
       }
     ]
   }
