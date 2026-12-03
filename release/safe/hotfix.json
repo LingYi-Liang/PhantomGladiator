@@ -1,20 +1,50 @@
 {
   "schema": 1,
   "baseVersion": "0.40.29",
-  "revision": 1,
-  "commit": "4fed95b0f14cab30f78a8e5a7d3e379880801a43",
+  "revision": 2,
+  "commit": "11af7c9541aa93cd8b2ef18e6c6ca06b0764652b",
   "files": [
     {
       "name": "ai_params.lua",
       "baseSha256": "d1ab509311ba92e3c29675bf292d5337f21eec03993da48d5db5cef1eade4cad",
-      "sha256": "f65c307c4c138fcf99f23de2972b8a6b8bd3572e528e2d70e0272910d488826e",
-      "size": 27116
+      "sha256": "35f43e91bf67ce4f70d6e481e06b6a58411ed7584c04fabd1103e87c311d0f71",
+      "size": 30145
     },
     {
       "name": "boss_stages.lua",
       "baseSha256": "5e3af7371865a2ad90dd22a0a075fb70df4e008398eb2905375854be73b8bda0",
-      "sha256": "c68f49f95ce6ce29881716ba60e31949a398faea209b0c8a06bd0c8575e0a7dd",
-      "size": 57430
+      "sha256": "8d5a747d5ad17fc5f1e70ca123d7d5a97d664849b208199a8bcdf8f4f1bcf3d2",
+      "size": 59751
+    },
+    {
+      "name": "character_stats.lua",
+      "baseSha256": "92d57055b7311714a23e68c9ea9106cd11acee418f950ad8e5610886335ed572",
+      "sha256": "42fb50c59125e8a2056eb5642cb246de32e73e9db279816f12ecab269c3c3a66",
+      "size": 19118
+    },
+    {
+      "name": "lion_npc.lua",
+      "baseSha256": "30d568575c7790d24711ed0265dfe4e656d68486c3d8e854c005bc4d3406bb50",
+      "sha256": "73815731182f477709664ff00549cdc609981cfe362117aa0fb077542e04a824",
+      "size": 56895
+    },
+    {
+      "name": "lion_stage.lua",
+      "baseSha256": "cfa90f52846452050e639d6989ada249973c08c20fdc3fe238ae283959d27886",
+      "sha256": "a558186e45c021606829dc6076f1b591205bfdd48042dc4e2b2379ad751f4caa",
+      "size": 15356
+    },
+    {
+      "name": "mounts.lua",
+      "baseSha256": "3b7d5992919601f236cfa3d5cdfcb2688e3a46cfbd87c936722d5118c628bcbf",
+      "sha256": "98fa98b5cd184575992028793b67a76b8b3863d02f74677d9cdd19350ad70aee",
+      "size": 25095
+    },
+    {
+      "name": "stat_match.lua",
+      "baseSha256": "b74cbf7e7962e6c5c321838e945e1302a76a6d8006def59dbeb8e0917e3442df",
+      "sha256": "c60d6130778c5a694bfb0f87715f147b35fde1801a7b9d2f58f960a2ecc797ec",
+      "size": 26702
     }
   ],
   "history": [
@@ -31,16 +61,50 @@
           "Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value."
         ]
       }
+    },
+    {
+      "revision": 2,
+      "commit": "11af7c9541aa93cd8b2ef18e6c6ca06b0764652b",
+      "notes": {
+        "zh": [
+          "骑兵的坐骑、出生器和最后一舞的木桩现在核对所在地图。跨图残留的出生器不参与清场，旧地图木桩也不会用作首跳或被本场批量停用。",
+          "火流星换图后，新的召援不会再沿用旧地图的四个召援点和阵心；本地图已确认的点位仍可使用。",
+          "普通左殇在没有原生武器阵的场地摆阵时，已摆出的同类武器不再妨碍后续武器生成。保留原地图已有的武器和同图队伍的共享规则。",
+          "同一角色来回切换 AI 组件后，清空自定义参数会恢复各组件自己的原值。组件停用期间已由游戏重建的数值会保留。",
+          "清空擂台后再开局，留场随从不会让新局沿用上一局的数值基准。自定义属性被游戏拒绝时，一并核对并还原联动的一级数值及受限的当前资源。",
+          "读取首个参赛者的数值基准时，如果游戏中途更换了属性集，助手会放弃这次混合读数，避免把两个阶段的数值套给后续角色。"
+        ],
+        "en": [
+          "Mounted fighters and the lion dance now verify the world of their mounts, spawners and poles. Cleanup leaves foreign spawners alone. Poles from a previous map cannot direct a first jump or be deactivated by the current arena.",
+          "After a world change, Fire Meteor’s reinforcement ability no longer receives four summon points or a center from the old world. Verified points in the current world remain available.",
+          "When regular Zuo Shang sets up a ground weapon formation, his first weapons no longer block the remaining ones from spawning. Existing native map weapons and same-world sharing are preserved.",
+          "After a fighter switches AI components and returns, clearing custom settings restores each component’s own original values. Native values rebuilt while the component was inactive are preserved.",
+          "A companion left on the field no longer carries the previous match’s stat baseline into the next arena. When a custom stat is rejected, the mod also checks and restores its derived level-one stats and affected current resources.",
+          "When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases."
+        ]
+      }
     }
   ],
   "notes": {
     "zh": [
       "冷荼布置召唤点时会核对所属地图。切图后，即使旧场景物件仍在，也会在当前地图准备召唤点，并保留旧地图物件的位置。",
-      "自定义 AI 参数被游戏反复重设时，助手会继续低频复查。参数名与类型读回不符时，会避开错误的字段；清空设置后仍按该角色的原值恢复。"
+      "自定义 AI 参数被游戏反复重设时，助手会继续低频复查。参数名与类型读回不符时，会避开错误的字段；清空设置后仍按该角色的原值恢复。",
+      "骑兵的坐骑、出生器和最后一舞的木桩现在核对所在地图。跨图残留的出生器不参与清场，旧地图木桩也不会用作首跳或被本场批量停用。",
+      "火流星换图后，新的召援不会再沿用旧地图的四个召援点和阵心；本地图已确认的点位仍可使用。",
+      "普通左殇在没有原生武器阵的场地摆阵时，已摆出的同类武器不再妨碍后续武器生成。保留原地图已有的武器和同图队伍的共享规则。",
+      "同一角色来回切换 AI 组件后，清空自定义参数会恢复各组件自己的原值。组件停用期间已由游戏重建的数值会保留。",
+      "清空擂台后再开局，留场随从不会让新局沿用上一局的数值基准。自定义属性被游戏拒绝时，一并核对并还原联动的一级数值及受限的当前资源。",
+      "读取首个参赛者的数值基准时，如果游戏中途更换了属性集，助手会放弃这次混合读数，避免把两个阶段的数值套给后续角色。"
     ],
     "en": [
       "Leng Tu now checks which world each summon marker belongs to. After a map change she can set up markers in the current world without moving markers left in the old one.",
-      "Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value."
+      "Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value.",
+      "Mounted fighters and the lion dance now verify the world of their mounts, spawners and poles. Cleanup leaves foreign spawners alone. Poles from a previous map cannot direct a first jump or be deactivated by the current arena.",
+      "After a world change, Fire Meteor’s reinforcement ability no longer receives four summon points or a center from the old world. Verified points in the current world remain available.",
+      "When regular Zuo Shang sets up a ground weapon formation, his first weapons no longer block the remaining ones from spawning. Existing native map weapons and same-world sharing are preserved.",
+      "After a fighter switches AI components and returns, clearing custom settings restores each component’s own original values. Native values rebuilt while the component was inactive are preserved.",
+      "A companion left on the field no longer carries the previous match’s stat baseline into the next arena. When a custom stat is rejected, the mod also checks and restores its derived level-one stats and affected current resources.",
+      "When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases."
     ]
   }
 }
