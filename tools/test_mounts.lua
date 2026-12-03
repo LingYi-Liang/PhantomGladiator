@@ -1,11 +1,12 @@
 package.path='Mods/PhantomGladiator/Scripts/?.lua;'..package.path
 local Mounts=dofile('Mods/PhantomGladiator/Scripts/mounts.lua')
-local address=0
+local address,world=0,nil
 local function object(fields,name)
     address=address+1;local a=address
     fields.alive=true
     fields.IsValid=function(self)return self.alive end
     fields.GetAddress=function()return a end
+    fields.GetOuter=fields.GetOuter or function()if not name:match('World$') then return world end end
     local class={IsValid=function()return true end,GetFName=function()return {ToString=function()return name end}end}
     fields.GetClass=function()return class end
     return fields
@@ -15,7 +16,7 @@ local lines,now,spawned,finished,destroyed={},0,{},{},{}
 local locations={}
 local spawnerClass=object({},'BP_AISpawner_C')
 local findable=true
-local world=object({},'World')
+world=object({},'World')
 local statics=object({
     BeginDeferredActorSpawnFromClass=function(_,w,cls,t,collision,owner,scale)
         assert(w==world and cls==spawnerClass and collision==1 and owner==nil and scale==1)
@@ -133,6 +134,31 @@ test('no mount at all is said once',function()
     spear.BP_SGameDriverComponent.DrivingVehicle=late
     now=50;m:tick();assert(m:carrierOf(spear)==late,'a native mount can arrive after the initial timeout')
     m:releaseActor(spear)
+end)
+
+test('riders never claim a foreign horse or release a foreign vehicle spawner',function()
+    local old=object({GetOuter=function()return nil end},'OldWorld')
+    for _,route in ipairs({'global','direct','seated','script'})do
+        local a=rider('BP_Monster_JingYe_C')
+        assert(m:prepare(a,transform,world).ok)
+        local mount=object({},'BP_Monster_Horse_JingYe_C')
+        local source=object({SpawnedAI=mount},'BP_AISpawner_C')
+        local foreign=object({SpawnedAI=mount,GetOuter=function()return old end},'BP_AISpawner_C')
+        mapSpawners={foreign,source}
+        if route=='direct' then mount.Spawner=foreign end
+        if route=='seated' or route=='script' then
+            mount.GetOuter=function()return old end
+            a.scripts={object({Pawn=a,VehiclePawn=mount,VehicleSpawner=foreign},'AIScript_Rider_C')}
+        end
+        if route~='script' then a.BP_SGameDriverComponent.DrivingVehicle=mount end
+        now=now+20;m:tick()
+        m:releaseActor(a)
+        print('MEASURE rider '..route..' foreign spawner removed='..tostring(foreign.destroying==true)..' horse removed='..tostring(mount.destroying==true))
+        assert(not foreign.destroying,'cleanup destroyed a spawner in another world: '..route)
+        if route=='seated' or route=='script' then assert(not mount.destroying and not source.destroying)
+        else assert(mount.destroying and source.destroying) end
+    end
+    mapSpawners={}
 end)
 
 test('a boss that aims a move at its spawner gets one too, and no mount is looked for',function()

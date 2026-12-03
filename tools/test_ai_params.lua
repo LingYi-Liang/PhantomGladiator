@@ -221,6 +221,38 @@ test('a failed restoration keeps the original for the next attempt',function()
     assert(store[key]==false,'the retry restores the first snapshot')
     h.restore()
 end)
+test('returning AI components restore their own baselines after a phase change',function()
+    local chance='受击-转格挡概率'
+    local flag='减帧时允许格挡'
+    local added='受击-正面脱离计数'
+    for _,scenario in ipairs({'unchanged','map-rebuilt','read-late','reused-address'})do
+        local h=harness()
+        local a,first,_,one=h.unit('Fighter',true,{[chance]=.4,[flag]=false})
+        local _,second,ctrl,two=h.unit('Phase',true,{[chance]=.7,[flag]=true,[added]=4})
+        table.remove(h.members);ctrl.Pawn=a
+        assert(h.send('R1',chance..'\t0.1\n'..flag..'\t1\n'..added..'\t2').ok);h.step()
+        a.comp=second;h.step();assert(two[chance]==.1 and two[added]==2)
+        if scenario=='map-rebuilt' then one[chance]=.9 end
+        assert(h.send('R2','').ok);h.step();assert(two[chance]==.7 and two[flag]==true and two[added]==4)
+        if scenario=='reused-address' then
+            local _,fresh,control,store=h.unit('NewPhase',true,{[chance]=.1,[added]=2})
+            table.remove(h.members);control.Pawn=a;fresh.GetAddress=first.GetAddress
+            a.comp=fresh;h.step();assert(store[chance]==.1 and store[added]==2)
+        else
+            a.comp=first
+            if scenario=='read-late' then
+                local floats=first.MergedParameterCollection.FloatParameters;local contains=floats.Contains
+                floats.Contains=function()error('native float map pending')end
+                h.step();assert(one[chance]==.1 and one[flag]==false and one[added]==nil)
+                floats.Contains=contains
+            end
+            for _=1,60 do h.step() end
+            print('MEASURE phase return '..scenario..': probability='..one[chance]..' bool='..tostring(one[flag])..' added='..tostring(one[added]))
+            assert(one[chance]==(scenario=='map-rebuilt' and .9 or .4) and one[flag]==false and one[added]==nil)
+        end
+        h.restore()
+    end
+end)
 
 test('a map override is restored even after a later override needs the hook',function()
     local h=harness()
@@ -416,6 +448,32 @@ test('a failed unregister is inert, can be retried, and cannot override a replac
     h.params:silence(false)
     assert(h.hooks[path] and h.hooks[path](h.library,controller,FName(field))==nil,'off-thread shutdown must silence without entering the engine')
     h.params:silence(true);assert(next(h.hooks)==nil)
+    h.restore()
+end)
+test('all configured fields survive sustained remerges and clear independently',function()
+    local h=harness()
+    local request,defaults={},{}
+    for i,row in ipairs(Params.fields)do
+        defaults[row[1]]=row[2]=='bool' or (row[2]=='int' and 4 or .4)
+        request[i]=row[1]..'\t0'
+    end
+    local _,_,ctl,store=h.unit('Direct',true,defaults)
+    local _,_,other,otherStore=h.unit('Peer',true,defaults)
+    assert(h.send('R1',table.concat(request,'\n')).ok);h.step()
+    for second=1,1800 do
+        if second%7==0 then for name,v in pairs(defaults)do store[name]=v end end
+        h.step()
+    end
+    for _=1,90 do h.step() end
+    local find={float='FindFloatParameter',bool='FindBoolParameter',int='FindIntParameter'}
+    for _,row in ipairs(Params.fields)do
+        local fn=h.library[find[row[2]]];local name=FName(row[1])
+        local expected=0;if row[2]=='bool' then expected=false end
+        assert(fn(h.library,ctl,name)==expected and fn(h.library,other,name)==expected,row[1])
+    end
+    assert(h.send('R2','').ok);h.step()
+    for name,v in pairs(defaults)do assert(store[name]==v and otherStore[name]==v,name)end
+    print('MEASURE 1800 simulated seconds, two actors, native override/clear verified for '..#Params.fields..' fields each')
     h.restore()
 end)
 print('ai_params: all tests passed')

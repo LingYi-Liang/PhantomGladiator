@@ -148,3 +148,19 @@ do
 end
 
 print('lion_stage: PASS (native reuse, owned trigger readback, F4 exit and fade cleanup, fail closed)')
+for _,foreignField in ipairs({'pole','link-endpoint','link'})do
+    local h=harness();assert(h.stage:prepare(h.boss,bossPath,h.world))
+    local area=h.areas[1];local old=object()
+    local a=object({outer=h.world,Area=area})
+    local b=object({outer=h.world,Area=area})
+    local link=object({outer=h.world,LinkedPoleA=a,LinkedPoleB=b})
+    local clean=object({outer=h.world,Area=area})
+    if foreignField=='link' then link.outer=old else a.outer=old end
+    area.ActivatedPoles=foreignField=='pole' and {clean,a} or {clean}
+    area.ActivatedLinks=foreignField=='pole' and {} or {link}
+    h.stage:releaseActor(h.boss)
+    print('MEASURE mixed '..foreignField..' mass deactivation='..tostring(area.deactivated==true))
+    assert(not area.deactivated,'mass deactivation includes a foreign-world piece')
+    h.time=6;h.stage:tick()
+    assert(clean.gone and area.gone and not a.gone and not link.gone)
+end

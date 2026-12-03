@@ -127,7 +127,7 @@ function LionNPC.new(options)
                 if same(pole,seat.pole) or (seat.otherPole and same(pole,seat.otherPole.pole))
                     or (seat.nextPole and same(pole,seat.nextPole.pole)) then owned=true;break end
             end
-            if not owned and not gone(pole) and same(U.field(pole,'Area'),source.area)
+            if not owned and not gone(pole) and U.inWorld(pole,currentWorld) and same(U.field(pole,'Area'),source.area)
                 and U.field(pole,'Activated')==true then
                 local ok,point=call(U.field(pole,'StandPoint'),'K2_GetComponentLocation')
                 point=ok and vector(point) or nil
@@ -356,7 +356,7 @@ function LionNPC.new(options)
         if not pending then return false end
         for _,link in ipairs(U.array(U.field(seat.area,'ActivatedLinks')) or {})do
             local a,b=U.field(link,'LinkedPoleA'),U.field(link,'LinkedPoleB')
-            if not gone(link) and U.inWorld(link,seat.world) and same(U.field(a,'Area'),seat.area)
+            if not gone(link) and U.inWorld(link,seat.world) and U.inWorld(a,seat.world) and U.inWorld(b,seat.world) and same(U.field(a,'Area'),seat.area)
                 and same(U.field(b,'Area'),seat.area) then
                 local box=U.field(link,'Box')
                 if U.valid(box) and not ignoreForFlight(owned,box,pending) then return false end

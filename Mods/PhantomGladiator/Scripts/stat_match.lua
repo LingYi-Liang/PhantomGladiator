@@ -53,6 +53,18 @@ function Match.new(options)
         if field=='Health_Min' or field=='Shachi_Min' then return 4 end
         return bound[field] and 5 or 3
     end
+    local rank,clamps={},{}
+    for i,field in ipairs(customFields)do
+        rank[field]=phase(field)*(#customFields+1)+i
+    end
+    for field,limit in pairs(bound)do
+        clamps[limit]=clamps[limit] or {}
+        table.insert(clamps[limit],field)
+    end
+    for i,pair in ipairs(RESOURCES)do
+        if not rank[pair[1]] then rank[pair[1]]=6*(#customFields+1)+i end
+    end
+    clamps.Health_Min={'Health'};clamps.Shachi_Min={'Shachi'}
     local self={mode='game',custom={},enabled=false,baseline=nil,matched=0,customized=0,failures=0,summons=0,owned=0,
         rejected={},message='按游戏数值'}
     local function readFile(path)
@@ -142,7 +154,9 @@ function Match.new(options)
     end
     function self:roster(units)
         self.owned=#units
-        if self.owned==0 and self.baseline then reset('本Mod单位已全部清空') end
+        if not self.baseline then return end
+        for _,unit in ipairs(units)do if unit.team~='companion' then return end end
+        reset('擂台单位已全部清空')
     end
     local function writeAndRead(actor,field,base)
         if not Attributes.finite(base) or (positive[field] and base<0) or (strictlyPositive[field] and base<=0) then return nil,'无法在有效基础值范围内对齐 '..field end
@@ -243,59 +257,92 @@ function Match.new(options)
     local function applyCustom(actor,unitPath,summon,values)
         values=values or self.custom
         local quiet=summon and self.summons>SUMMON_LINES
-        local targets,ordered,linked={},{},{}
-        -- A custom value moves its level-1 value by the same ratio, so the unit takes and deals hits to match.
-        for _,field in ipairs(customFields)do
-            local lv1=levelOne[field]
-            if lv1 and values[field]~=nil and values[lv1]==nil then
-                local own,base=adapter:read(actor,field),adapter:read(actor,lv1)
-                if own and base and own.current>0 and Attributes.finite(base.current) then
-                    targets[lv1]=base.current*values[field]/own.current
-                    linked[#linked+1]=lv1..' '..string.format('%.6g',base.current)..'→'..string.format('%.6g',targets[lv1])
-                end
-            end
+        local targets,ordered,derived,linked={},{},{},{}
+        local original,failed,rejected,touched={},{},{},{}
+        local function snapshot(field)
+            if original[field]==nil then original[field]=adapter:read(actor,field) or false end
+            return original[field]
         end
-        for step=1,5 do
-            for _,field in ipairs(customFields)do
-                if values[field]~=nil and phase(field)==step then targets[field]=values[field] end
-                if targets[field]~=nil and phase(field)==step then ordered[#ordered+1]=field end
+        local function add(field,value,parent)
+            targets[field]=value;derived[field]=parent;ordered[#ordered+1]=field
+        end
+        local function reject(field,reason)
+            local root=derived[field] or field
+            if failed[root] then return end
+            failed[root]=true
+            rejected[#rejected+1]={field=root,reason=(root~=field and (field..' ') or '')..tostring(reason)}
+        end
+        -- A custom value moves its level-1 value by the same ratio, so the unit takes and deals hits to match.
+        for field,value in pairs(values)do
+            if allowed[field] then
+                add(field,value)
+                local lv1=levelOne[field]
+                if lv1 and allowed[lv1] and values[lv1]==nil then
+                    local own,base=snapshot(field),snapshot(lv1)
+                    if not own or not base then reject(field,'联动属性不可读 '..lv1)
+                    elseif own.current>0 or value==0 then
+                        add(lv1,value==0 and 0 or base.current*value/own.current,field)
+                        linked[lv1]=lv1..' '..string.format('%.6g',base.current)..'→'..string.format('%.6g',targets[lv1])
+                    end
+                end
             end
         end
         -- A new HP or Sha-Chi maximum comes with a full bar.
         for _,pair in ipairs(RESOURCES)do
-            if targets[pair[2]]~=nil and targets[pair[1]]==nil then targets[pair[1]]=targets[pair[2]];ordered[#ordered+1]=pair[1] end
+            if targets[pair[2]]~=nil and targets[pair[1]]==nil then add(pair[1],targets[pair[2]],pair[2]) end
         end
-        local original,rejected,done={},{},{}
-        local function reject(field,reason)rejected[#rejected+1]={field=field,reason=tostring(reason)} end
+        table.sort(ordered,function(a,b)return rank[a]<rank[b] end)
         for _,field in ipairs(ordered)do
-            for _,name in ipairs({field,bounded[field]})do
-                if not original[name] then original[name]=adapter:read(actor,name) end
+            if not snapshot(field) then reject(field,'属性不可读') end
+            for _,current in ipairs(clamps[field] or {})do
+                if not snapshot(current) then reject(field,'受限当前值不可读 '..current) end
             end
         end
-        local restored=true
-        local function undo(field)
-            if not restoreField(actor,original,field) then restored=false end
-            local current=bounded[field]
-            if current and original[current] and not restoreField(actor,original,current) then restored=false end
-        end
         for _,field in ipairs(ordered)do
-            if not original[field] then reject(field,'属性不可读')
-            else
+            if not failed[derived[field] or field] then
+                touched[field]=true
                 local ok,reason=matchValue(actor,field,targets[field])
-                if ok then done[#done+1]=field else reject(field,reason);undo(field) end
+                if not ok then reject(field,reason) end
             end
         end
-        -- A later write can move an earlier field (a lower maximum clamps its current value).
-        local verified={}
-        for _,field in ipairs(done)do
-            local actual=adapter:read(actor,field)
-            local native=adapter:nativeValue(actor,field)
-            if actual and Attributes.close(actual.current,targets[field]) and Attributes.close(native,targets[field]) then
-                verified[#verified+1]=field
-            else
-                reject(field,'写入后读回='..tostring(actual and actual.current)..' 原生='..tostring(native));undo(field)
+        local verified,restored={},true
+        -- Rejection retires a requested value together with the fields derived only from it.
+        -- Bounds can clamp other currents; restore them after the bounds, respecting any independent request.
+        repeat
+            local currents={}
+            for _,field in ipairs(ordered)do
+                if touched[field] and failed[derived[field] or field] then
+                    touched[field]=nil
+                    if bound[field] then currents[field]=true
+                    elseif not restoreField(actor,original,field) then restored=false end
+                    for _,current in ipairs(clamps[field] or {})do currents[current]=true end
+                end
             end
-        end
+            for field in pairs(currents)do
+                if not touched[field] then
+                    if not restoreField(actor,original,field) then restored=false end
+                else
+                    local ok,why=matchValue(actor,field,targets[field])
+                    if not ok then reject(field,why) end
+                end
+            end
+            verified={}
+            local again=false
+            for _,field in ipairs(ordered)do
+                if touched[field] then
+                    if not failed[derived[field] or field] then
+                        local actual=adapter:read(actor,field)
+                        local native=adapter:nativeValue(actor,field)
+                        if actual and Attributes.close(actual.current,targets[field]) and Attributes.close(native,targets[field]) then
+                            verified[#verified+1]=field
+                        else reject(field,'写入后读回='..tostring(actual and actual.current)..' 原生='..tostring(native)) end
+                    end
+                    if failed[derived[field] or field] then again=true end
+                end
+            end
+        until not again
+        local appliedLinks={}
+        for _,field in ipairs(verified)do if linked[field] then appliedLinks[#appliedLinks+1]=linked[field] end end
         if not summon then self.rejected={};for _,item in ipairs(rejected)do self.rejected[#self.rejected+1]=item.field end end
         for _,item in ipairs(quiet and {} or rejected)do
             log(tag..' 自定义未生效 '..item.field..' 目标='..string.format('%.10g',targets[item.field])
@@ -311,7 +358,7 @@ function Match.new(options)
         if summon then
             if not quiet then
                 log(tag..' 召唤物或随行单位 自定义应用并读回 unit='..tostring(unitPath)..' verified='..#verified..'/'..#ordered..' rejected='..#rejected
-                    ..' 回滚读回='..tostring(restored)..' '..describe(self.custom)..(#linked>0 and (' 联动1级值：'..table.concat(linked,'、')) or '')
+                    ..' 回滚读回='..tostring(restored)..' '..describe(values)..(#appliedLinks>0 and (' 联动1级值：'..table.concat(appliedLinks,'、')) or '')
                     ..(self.summons==SUMMON_LINES and '；这个设定下之后的不再逐条记录' or ''))
             end
             return {ok=#verified>0,applied=#verified>0,rejected=rejected,rollback_verified=restored,
@@ -327,8 +374,8 @@ function Match.new(options)
         self.message='自定义数值已写入并读回 '..#verified..'/'..#ordered..' 项'..(#rejected>0 and ('；'..#rejected..' 项游戏没接受，已恢复原值') or '')
             ..'；已写入 '..self.customized..' 只'
         log(tag..' 自定义应用并读回 unit='..tostring(unitPath)..' verified='..#verified..'/'..#ordered
-            ..' rejected='..#rejected..' 回滚读回='..tostring(restored)..' '..describe(self.custom)
-            ..(#linked>0 and (' 联动1级值：'..table.concat(linked,'、')) or ''))
+            ..' rejected='..#rejected..' 回滚读回='..tostring(restored)..' '..describe(values)
+            ..(#appliedLinks>0 and (' 联动1级值：'..table.concat(appliedLinks,'、')) or ''))
         return {ok=true,applied=true,message=self.message,rejected=self.rejected}
     end
     function self:captureCustom()

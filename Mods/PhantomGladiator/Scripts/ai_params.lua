@@ -269,17 +269,30 @@ function Params.new(options)
     local function describeEntry(value)
         return value==ABSENT and '无条目' or tostring(value)
     end
+    local function checkReturningEntry(unit,name)
+        if not (unit.returnChecks and unit.returnChecks[name]) then return true end
+        local actual=readEntry(unit,name)
+        if actual==nil then return false end
+        if not same(KIND[name],actual,unit.written[name]) then
+            -- Native state was rebuilt while this component was inactive. Its new value takes precedence.
+            unit.original[name],unit.written[name]=nil,nil
+        end
+        unit.returnChecks[name]=nil
+        return true
+    end
     local function write(unit,library,name,value,now)
         local kind=KIND[name]
         local wanted=wire(kind,value)
         local called,err=false,'已改用挂钩'
         local key=fname(name)
-        if key and not (hooks[kind] and hooks[kind].active) then
+        if key and not (hooks[kind] and hooks[kind].active) and checkReturningEntry(unit,name) then
             if unit.original[name]==nil then unit.original[name]=readEntry(unit,name) end
             if unit.original[name]~=nil then
                 called,err=writeEntry(unit,name,wanted)
                 local back=find(library,unit.controller,name)
-                if same(kind,back,wanted) then return true,back,called,err,false end
+                local matched=same(kind,back,wanted)
+                if (called and matched) or same(kind,readEntry(unit,name),wanted) then unit.written[name]=wanted end
+                if matched then return true,back,called,err,false end
             end
             called,err=false,'写表没读回，已改用挂钩'
         end
@@ -292,13 +305,16 @@ function Params.new(options)
         local bad=0
         for name,before in pairs(unit.original)do
             if unit.values[name]==nil then
-                local called=writeEntry(unit,name,before)
-                local back=readEntry(unit,name)
-                local verified=back==before or (back~=ABSENT and before~=ABSENT and same(KIND[name],back,before))
-                if verified then unit.original[name]=nil else bad=bad+1 end
-                if lines<APPLY_LINES then
-                    lines=lines+1
-                    say(string.format('%s %s 恢复原值=%s 调用=%s 读回=%s 已确认=%s',unit.name,name,describeEntry(before),tostring(called),describeEntry(back),tostring(verified)))
+                if not checkReturningEntry(unit,name) then bad=bad+1
+                elseif unit.original[name]~=nil then
+                    local called=writeEntry(unit,name,before)
+                    local back=readEntry(unit,name)
+                    local verified=back==before or (back~=ABSENT and before~=ABSENT and same(KIND[name],back,before))
+                    if verified then unit.original[name]=nil;unit.written[name]=nil else bad=bad+1 end
+                    if lines<APPLY_LINES then
+                        lines=lines+1
+                        say(string.format('%s %s 恢复原值=%s 调用=%s 读回=%s 已确认=%s',unit.name,name,describeEntry(before),tostring(called),describeEntry(back),tostring(verified)))
+                    end
                 end
             end
         end
@@ -418,6 +434,41 @@ function Params.new(options)
         return {ok=saved,message=saved and self.message or self.message..'，但保存未确认，重启后可能恢复上次设置',spawned_count=0}
     end
 
+    local function componentName(comp)
+        if not U.valid(comp) then return nil end
+        local ok,name=pcall(function()return comp:GetFullName()end)
+        if ok and type(name)=='string' and name~='' then return name end
+    end
+    -- A controller can temporarily hand the same fighter to another AI component. Keep the
+    -- inactive component's originals without writing into an unpossessed or foreign controller.
+    local function switchComponent(unit,comp,key)
+        local parked=unit.parked
+        local saved=parked and parked[key]
+        local name=componentName(comp)
+        local originals,written,checks={},{},nil
+        if saved and U.valid(saved.comp) then
+            if saved.name and not name then return false end
+            if (saved.name and name==saved.name) or (not saved.name and saved.comp==comp) then
+                originals,written,checks=saved.original,saved.written,{}
+                for field in pairs(originals)do checks[field]=true end
+            end
+        end
+        if parked then
+            parked[key]=nil
+            for k,row in pairs(parked)do
+                local ok,valid=pcall(function()return row.comp:IsValid()end)
+                if ok and valid==false then parked[k]=nil end
+            end
+        end
+        if unit.componentKey and unit.componentKey~=key and next(unit.original) then
+            parked=parked or {};unit.parked=parked
+            parked[unit.componentKey]={comp=unit.comp,name=unit.componentName,original=unit.original,written=unit.written}
+        end
+        unit.componentKey,unit.componentName=key,name
+        unit.original,unit.written,unit.returnChecks=originals,written,checks
+        unit.generation=-1;unit.restoreAt=nil;unit.restoreDelay=nil
+        return true
+    end
     function self:tick()
         if not self.alive then return end
         local now=clock()
@@ -460,9 +511,14 @@ function Params.new(options)
                 local comp=options.aiComp(actor)
                 local componentKey=U.key(comp)
                 if not componentKey then unit.controllerKey=nil;goto nextMember end
-                if componentKey~=unit.componentKey then
-                    unit.componentKey=componentKey;unit.original={};unit.generation=-1
-                    unit.restoreAt=nil;unit.restoreDelay=nil
+                local replaced=false
+                if componentKey==unit.componentKey and unit.comp~=comp and unit.componentName and next(unit.original) then
+                    local name=componentName(comp)
+                    if not name then unit.controllerKey=nil;goto nextMember end
+                    replaced=name~=unit.componentName
+                end
+                if componentKey~=unit.componentKey or replaced then
+                    if not switchComponent(unit,comp,componentKey) then unit.controllerKey=nil;goto nextMember end
                 end
                 unit.comp=comp
                 if U.field(comp,'bAIStarted')==true then

@@ -49,6 +49,81 @@ local function harness()
 end
 local count=0
 local function test(name,fn)fn();count=count+1;print('PASS '..name)end
+test('the first fighter in a new arena supplies the baseline even when companions remain',function()
+    local h=harness();local old=h:actor(120,60,20);local friend=h:actor(700,80,55)
+    assert(h.match:toggle().ok)
+    h.match:roster({{actor=friend,team='companion'},{actor=old,team='blue'}})
+    assert(h.match:onSpawn(old,'Old').baseline)
+    h.match:roster({{actor=friend,team='companion'}})
+    local new=h:actor(900,200,80)
+    h.match:roster({{actor=friend,team='companion'},{actor=new,team='red'}})
+    local result=h.match:onSpawn(new,'New')
+    print('MEASURE rematch with companion: baseline='..h.match:status().baseline_unit..' hp='..new.values.Health_Max.current)
+    assert(result.baseline and new.values.Health_Max.current==900 and friend.values.Health_Max.current==700)
+end)
+test('rejected custom Attack cannot leave an implicit level-one damage override',function()
+    for _,route in ipairs({'arena','companion','summon','captured'})do
+        local h=harness();local actor=h:actor(1000,80,60)
+        local m=route=='companion' and Match.new({path='memory',io=h.options.io,adapter=h.options.adapter,
+            customOnly=true,settings='friend.tsv',request='friend-request.tsv'}) or h.match
+        h.files[route=='companion' and 'memory/friend-request.tsv' or 'memory/stat-custom-request.tsv']='StatCustomV1\tR1\nAttack\t120\n'
+        assert(m:setMode('CUSTOM','R1').ok);actor.mods.Attack={fixed=60}
+        local result
+        if route=='summon' then result=m:onSummon(actor,'Child')
+        elseif route=='captured' then result=m:applyCaptured(actor,'Next form',m:captureCustom())
+        else result=m:onSpawn(actor,route) end
+        print('MEASURE refused Attack '..route..': ok='..tostring(result.ok)..' native Attack='..actor.values.Attack.current..' Attack_Lv1='..actor.values.Attack_Lv1.current)
+        assert(not result.ok and result.rollback_verified and actor.values.Attack_Lv1.current==30)
+    end
+end)
+test('a rejected health floor restores the current health it raised, and independent fields still apply',function()
+    local h=harness();local a=h:actor(1000,80,60);a.values.Health={base=125,current=125};a.values.Health_Min={base=0,current=0}
+    local adapter=h.options.adapter;local write,native=adapter.writeBase,adapter.nativeValue
+    function adapter:writeBase(actor,field,value)
+        local ok=write(self,actor,field,value)
+        if field=='Health_Min' and value>actor.values.Health.current then actor.values.Health={base=value,current=value} end
+        return ok
+    end
+    function adapter:nativeValue(actor,field)if field=='Health_Min' then return nil end;return native(self,actor,field)end
+    h.files['memory/stat-custom-request.tsv']='StatCustomV1\tR1\nAttack\t55\nHealth_Min\t400\n';assert(h.match:setMode('CUSTOM','R1').ok)
+    local r=h.match:onSpawn(a,'Test');print('MEASURE rejected floor: current HP='..a.values.Health.current..' floor='..a.values.Health_Min.current)
+    assert(r.ok and #r.rejected==1 and a.values.Health_Min.current==0 and a.values.Health.current==125 and a.values.Attack.current==55)
+end)
+test('explicit level-one and current overrides survive rejection of a different requested field',function()
+    local h=harness();local actor=h:actor(500,80,60)
+    actor.mods.Attack={fixed=60}
+    local native=h.options.adapter.nativeValue
+    function h.options.adapter:nativeValue(unit,field)
+        if field=='Health_Max' then return nil end
+        return native(self,unit,field)
+    end
+    h.files['memory/stat-custom-request.tsv']='StatCustomV1\tR1\nAttack\t99\nAttack_Lv1\t18\nHealth_Max\t250\nHealth\t125\n'
+    assert(h.match:setMode('CUSTOM','R1').ok)
+    local r=h.match:onSpawn(actor,'Mixed');assert(r.ok and #r.rejected==2)
+    assert(actor.values.Health_Max.current==500 and actor.values.Health_Max_Lv1.current==50 and actor.values.Health.current==125)
+    assert(actor.values.Attack.current==60 and actor.values.Attack_Lv1.current==18)
+end)
+test('a failed automatic level-one write retracts its parent, leaving unrelated custom values intact',function()
+    local h=harness();local actor=h:actor(500,80,60)
+    actor.mods.Attack_Lv1={fixed=30}
+    h.files['memory/stat-custom-request.tsv']='StatCustomV1\tR1\nAttack\t99\nResistance_Physical\t0.5\n'
+    assert(h.match:setMode('CUSTOM','R1').ok)
+    local r=h.match:onSpawn(actor,'Mixed');assert(r.ok and #r.rejected==1 and r.rejected[1]=='Attack')
+    assert(actor.values.Attack.current==60 and actor.values.Attack_Lv1.current==30 and actor.values.Resistance_Physical.current==.5)
+end)
+test('a bound with no readable original current cannot leak a clamp into the rest of the fight',function()
+    local h=harness();local a=h:actor(500,80,60);a.values.Health={base=200,current=200}
+    local read=h.options.adapter.read
+    local misses=0
+    function h.options.adapter:read(actor,field)
+        if field=='Health' and misses==0 then misses=1;return nil,'not ready' end
+        return read(self,actor,field)
+    end
+    h.files['memory/stat-custom-request.tsv']='StatCustomV1\tR1\nHealth_Max\t150\n'
+    assert(h.match:setMode('CUSTOM','R1').ok)
+    local r=h.match:onSpawn(a,'Unready');assert(not r.ok and r.rollback_verified and not next(h.writes))
+    assert(a.values.Health.current==200 and a.values.Health_Max.current==500)
+end)
 test('default off, persisted switch, immutable first-spawn snapshot and full new resources',function()
     local h=harness();local a=h:actor(100,80,20);local b=h:actor(300,200,60)
     assert(h.match:onSpawn(a,'A').ok and h.snapshots==0 and #h.writes==0)

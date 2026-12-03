@@ -63,7 +63,7 @@ local statics=object({
     end,
     FinishSpawningActor=function(_,actor,t,scale)finished[#finished+1]=actor end,
     GetActorOfClass=function(_,w,cls)
-        for _,s in ipairs(spawned)do if s.actor.cls==cls and s.actor.alive then return s.actor end end
+        for _,s in ipairs(spawned)do if s.actor.cls==cls and s.actor.alive and not s.actor.destroying and s.actor:GetOuter()==w then return s.actor end end
     end},'Default__GameplayStatics')
 local stage=Stages.new({log=function(s)lines[#lines+1]=s end,now=function()return now end,
     fireBase=function(a,center)a.testBase=center;return center.Owner==a end,
@@ -256,7 +256,7 @@ test('two Fire Meteors resolve their own five marker classes even with an existi
     local far={Translation={X=15000,Y=0,Z=190},Rotation=transform.Rotation,Scale3D=transform.Scale3D}
     assert(stage:prepare(b,far,world,true).ok and #spawned==start+10,'second fire boss shared the first arena')
     local lookup=hooks['/Script/Engine.GameplayStatics:GetActorOfClass'];assert(lookup)
-    local caller=object({GetAvatarActorFromActorInfo=function()return b end},'GA_GuiChai_Red_Passive_Summon_C')
+    local caller=object({GetAvatarActorFromActorInfo=function()return b end,GetOuter=function()return b end},'GA_GuiChai_Red_Passive_Summon_C')
     for i=start+6,start+10 do
         local v=spawned[i]
         assert(lookup(nil,caller,v.actor.cls)==v.actor and v.actor.Owner==b)
@@ -265,6 +265,18 @@ test('two Fire Meteors resolve their own five marker classes even with an existi
     stage:firePoints(b,caller)
     assert(caller.SummonPoint_01.Owner==b and caller.SummonPoint_02.Owner==b and caller.SnapPoint_01.Owner==b
         and caller.SnapPoint_02.Owner==b and b.testBase.Owner==b and all():find('点位读回=4/4 黑板中心相符=true',1,true))
+    -- On travel the caster can acquire a new ability before its old marker references expire.
+    local previousWorld=activeWorld
+    activeWorld=object({},'NextWorld')
+    b.GetOuter=function()return activeWorld end
+    local later=object({bIsActive=true,GetOuter=function()return b end,GetAvatarActorFromActorInfo=function()return b end},'GA_GuiChai_Red_Passive_Summon_C')
+    b.testBase=nil
+    assert(lookup(nil,later,spawned[start+6].actor.cls)==nil)
+    stage:firePoints(b,later)
+    print('MEASURE Fire Meteor stale-world point assignment='..tostring(later.SummonPoint_01~=nil)..' base='..tostring(b.testBase~=nil))
+    assert(not later.SummonPoint_01 and not later.SummonPoint_02 and not later.SnapPoint_01 and not later.SnapPoint_02 and not b.testBase)
+    activeWorld=previousWorld;stage:firePoints(b,later)
+    assert(later.SummonPoint_01.Owner==b and b.testBase.Owner==b)
     local solo=boss('BP_Monster_GuiChai_Red_C')
     assert(stage:prepare(solo,transform,world,false).ok and #spawned==start+10)
     local delayed=spawned[start+1].actor;delayed.refuseOnce=true
@@ -553,6 +565,7 @@ test('of two in her map, the one her abilities find by class is the one borrowed
     assert(s:prepare(boss('BP_Monster_LengTu_C'),transform,world).ok)
     assert(locations[slot].X==-163 and locations[decoy].X==-30000,'the first found by class moves, the other stays')
 end)
+
 test('interrupted CA_02 repairs only a managed living leftshang that still has the transition tag',function()
     local zuoshang=boss('BP_Monster_ZuoShang_C')
     zuoshang.AttributeSetBase=object({Health_Min={CurrentValue=600},Shachi_Min={CurrentValue=10}},'AttributeSet')
@@ -679,5 +692,71 @@ test('a map companion renews its private native center away from the summoning p
     assert(moved.X==3631 and moved.Y==302 and moved.Z==23,'retain scene offsets around the current location with ground readback')
     now=now+2;stage:tick(members);assert(locations[marker]==moved,'do not repeat a confirmed rebase')
     stage:releaseActor(bihai)
+end)
+test('all shared boss stages acquire exactly their own map slots with live global enumeration',function()
+    local initial=#spawned
+    local one,two=world,object({},'SecondWorld')
+    local current=one
+    local mapGroup={}
+    local showNative=false
+    local lib=object({},'StageLibrary')
+    function lib:BeginDeferredActorSpawnFromClass(w,cls,t,c,o,k)
+        local a=statics:BeginDeferredActorSpawnFromClass(one,cls,t,c,o,k)
+        a.GetOuter=function()return w end
+        return a
+    end
+    lib.FinishSpawningActor=statics.FinishSpawningActor
+    function lib:GetActorOfClass(w,cls)
+        for i=initial+1,#spawned do local a=spawned[i].actor
+            if not a.destroying and a:GetOuter()==w and a.cls==cls then return a end end
+    end
+    local stage=Stages.new({now=function()return now end,world=function()return current end,player=function()return player end,
+        location=function(a)return locations[a]end,isDestroying=function(a)return a.destroying==true end,
+        staticFind=function()return object({},'Function')end,registerHook=function()return 1,2 end,unregisterHook=function()return true end,
+        findClass=function(path)return classFor(path:match('/([%w_]+)%.[%w_]+_C$'))end,statics=function()return lib end,
+        findAll=function(class)
+            local all={}
+            for i=initial+1,#spawned do local row=spawned[i]
+                if not row.actor.destroying and row.name..'_C'==class then all[#all+1]=row.actor end end
+            if showNative and class:find('BP_ZuoShang_GroundWeapon') then
+                mapGroup[class]=mapGroup[class] or object({GetOuter=function()return one end},class)
+                all[#all+1]=mapGroup[class]
+            end
+            return all
+        end,
+        ground=function()return 0 end,tagCount=function()return 0 end,destroy=function(a)a.destroying=true end,
+        fname=function(v)return {ToString=function()return v end}end})
+    local stages={{'LengTu',6},{'FemaleVessel_YuZan',1},{'DuYanBoss',4},{'ChiLian_P2',1},{'YanQianSui',1},
+        {'ZuoShang_Ending',3},{'ZuoShang_P2',2},{'CanQu_BiHai',1},{'Danghui',1},{'WuXuan',1},{'ZuoShang',46}}
+    for _,case in ipairs(stages)do
+        local cls='BP_Monster_'..case[1]..'_C';local n=case[2]
+        local a,b,c=boss(cls),boss(cls),boss(cls);c.GetOuter=function()return two end
+        local start=#spawned;current=one
+        assert(stage:prepare(a,transform,one).ok);local first=#spawned-start
+        assert(stage:prepare(b,transform,one).ok and #spawned-start==first)
+        current=two;assert(stage:prepare(c,transform,two).ok)
+        print('MEASURE marker matrix '..case[1]..' first='..first..' second='..(#spawned-start-first)..' expected='..n)
+        assert(first==n and #spawned-start==2*n)
+        stage:releaseActor(a);stage:releaseActor(b)
+        for i=start+1,start+n do assert(spawned[i].actor.destroying) end
+        for i=start+n+1,start+2*n do assert(not spawned[i].actor.destroying) end
+        stage:releaseActor(c)
+        for i=start+n+1,start+2*n do assert(spawned[i].actor.destroying) end
+    end
+    showNative=true;current=one
+    local playerBoss=boss('BP_Monster_ZuoShang_C');local start=#spawned
+    assert(stage:prepare(playerBoss,transform,one).ok and #spawned-start==4)
+    stage:releaseActor(playerBoss)
+    local count=0;for _,v in pairs(mapGroup)do count=count+1;assert(not v.destroying) end
+    assert(count==3,'each native weapon class is kept')
+    local first=boss('BP_Monster_GuiChai_Red_C');current=one;start=#spawned
+    assert(stage:prepare(first,transform,one,true).ok and #spawned-start==5)
+    local second=boss('BP_Monster_GuiChai_Red_C');second.GetOuter=function()return two end;current=two
+    assert(stage:prepare(second,transform,two,true).ok and #spawned-start==10)
+    stage:releaseActor(first)
+    for i=start+6,start+10 do assert(not spawned[i].actor.destroying and spawned[i].actor.Owner==second) end
+    stage:releaseActor(second)
+    for i=start+1,start+10 do assert(spawned[i].actor.destroying) end
+    print('MEASURE Fire Meteor private markers in two worlds=5/5; independent cleanup confirmed')
 end)
 print('test_boss_stages: all passed')

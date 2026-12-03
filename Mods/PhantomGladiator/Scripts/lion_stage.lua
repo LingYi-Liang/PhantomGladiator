@@ -166,12 +166,13 @@ function LionStage.new(options)
             local list = U.array(U.field(area, field))
             if not list then checked = false; return end
             for _, actor in ipairs(list) do
-                if not gone(actor) then
+                if not gone(actor) and U.inWorld(actor,record.world) then
                     local owned
                     if links then
                         local a = U.field(actor, 'LinkedPoleA')
                         local b = U.field(actor, 'LinkedPoleB')
-                        owned = sameActor(U.field(a,'Area'), area) and sameActor(U.field(b,'Area'), area)
+                        owned = U.inWorld(a,record.world) and U.inWorld(b,record.world)
+                            and sameActor(U.field(a,'Area'), area) and sameActor(U.field(b,'Area'), area)
                     else
                         owned = sameActor(U.field(actor,'Area'), area)
                     end

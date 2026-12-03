@@ -80,9 +80,10 @@ function Mounts.new(options)
         return ok and destroying==true
     end
     -- Destroys one actor of a rider's and reads it back.
-    local function remove(actor,label)
+    local function remove(actor,label,world)
         if actor==nil then return label..'=无' end
         if gone(actor) then return label..'=已不在' end
+        if not U.inWorld(actor,world) then return label..'=原地图身份未确认，保留' end
         local ok,err=pcall(options.destroy,actor)
         local after=gone(actor)
         if not after then self.failures=self.failures+1 end
@@ -98,7 +99,7 @@ function Mounts.new(options)
         local key=U.key(rider)
         local cls=options.findClass and options.findClass(SPAWNER)
         local lib=options.statics and options.statics()
-        if not key or not U.valid(cls) or not U.valid(lib) or not U.valid(world) then
+        if not key or not U.valid(cls) or not U.valid(lib) or not U.inWorld(rider,world) then
             self.failures=self.failures+1
             say(string.format('%s %s：刷怪点类=%s 函数库=%s World=%s，不能放刷怪点；照旧生成，%s',kind,name,
                 tostring(U.valid(cls)),tostring(U.valid(lib)),tostring(U.valid(world)),isRider and '坐骑会出在世界原点' or '按刷怪点放的招式会朝世界原点'))
@@ -106,7 +107,7 @@ function Mounts.new(options)
         end
         local began,spawner=pcall(function()return lib:BeginDeferredActorSpawnFromClass(world,cls,transform,1,nil,1)end)
         spawner=began and U.unwrap(spawner) or nil
-        if not U.valid(spawner) then
+        if not U.inWorld(spawner,world) then
             self.failures=self.failures+1
             say(kind..' '..name..'：刷怪点生成未返回有效对象（'..tostring(began and 'nil' or spawner)..'）；照旧生成')
             return {ok=false}
@@ -115,7 +116,7 @@ function Mounts.new(options)
         local quiet=pcall(function()spawner.InitialSpawn=false end)
         local tagged=pcall(function()spawner.SpawnerID=FName(Mounts.TAG)end)
         local finished,finishError=pcall(function()lib:FinishSpawningActor(spawner,transform,1)end)
-        local record={rider=rider,key=key,name=name,kind=kind,anchorOnly=not isRider,spawner=spawner,at=now(),
+        local record={rider=rider,key=key,world=world,name=name,kind=kind,anchorOnly=not isRider,spawner=spawner,at=now(),
             origin=where(spawner) or (transform and transform.Translation)}
         self.records[key]=record
         local initial=U.field(spawner,'InitialSpawn')
@@ -131,18 +132,21 @@ function Mounts.new(options)
 
     function self:placeholderOf(rider)
         local record=self.records[U.key(rider)]
-        if record and Mounts.isOurs(record.spawner) then return record.spawner end
+        if record and U.inWorld(rider,record.world) and U.inWorld(record.spawner,record.world)
+            and Mounts.isOurs(record.spawner) then return record.spawner end
     end
 
     -- Stacked summons and map spawners can share the same position.
     local function scriptMount(record)
+        if not U.inWorld(record.rider,record.world) then return end
         local scripts=options.scripts and options.scripts(record.rider)
         for _,script in ipairs(scripts or {})do
             if U.className(script)=='AIScript_Rider_C' and U.key(U.field(script,'Pawn'))==record.key then
                 local mount=U.field(script,'VehiclePawn')
                 local spawner=U.field(script,'VehicleSpawner')
                 local spawned=U.field(spawner,'SpawnedAI')
-                if U.valid(spawned) and (not U.valid(mount) or U.key(spawned)==U.key(mount)) then
+                if U.inWorld(spawner,record.world) and U.inWorld(spawned,record.world)
+                    and (not U.valid(mount) or U.key(spawned)==U.key(mount)) then
                     return spawned,spawner
                 end
             end
@@ -152,13 +156,13 @@ function Mounts.new(options)
         local mountKey=U.key(mount)
         if not mountKey then return nil end
         local own=U.field(mount,'Spawner')
-        if U.key(U.field(own,'SpawnedAI'))==mountKey then return own end
+        if U.inWorld(own,record.world) and U.key(U.field(own,'SpawnedAI'))==mountKey then return own end
         local ok,list=pcall(options.findAll,'BP_AISpawner_C')
         if not ok or type(list)~='table' then return nil end
         local ours=U.key(record.spawner)
         for _,spawner in ipairs(list)do
             local key=U.key(spawner)
-            if key and key~=ours then
+            if key and key~=ours and U.inWorld(spawner,record.world) then
                 if U.key(U.field(spawner,'SpawnedAI'))==mountKey then return spawner end
             end
         end
@@ -168,7 +172,8 @@ function Mounts.new(options)
         if not record then return end
         self.records[record.key]=nil
         self.released=self.released+1
-        local parts={remove(record.mount,'坐骑'),remove(record.vehicleSpawner,'坐骑刷怪点'),remove(record.spawner,'Mod刷怪点')}
+        local parts={remove(record.mount,'坐骑',record.world),remove(record.vehicleSpawner,'坐骑刷怪点',record.world),
+            remove(record.spawner,'Mod刷怪点',record.world)}
         say((record.kind or '骑兵')..' '..record.name..' '..why..'，一并移除：'..table.concat(parts,'；'))
     end
 
@@ -216,6 +221,7 @@ function Mounts.new(options)
     function self:tick(members)
         if not next(self.records) then return end
         local t=now()
+        local currentWorld=options.world and U.key(options.world())
         local snapshot
         local companions={}
         if options.companionOpponent and options.syncCompanionMount then
@@ -228,6 +234,7 @@ function Mounts.new(options)
         end
         for key,record in pairs(self.records)do
             if gone(record.rider) then self:release(record,'已不在场上')
+            elseif (options.world and currentWorld~=U.key(record.world)) or not U.inWorld(record.rider,record.world) then goto nextRider
             elseif not record.anchorOnly and not record.mount then
                 local mount=U.field(U.field(record.rider,'BP_SGameDriverComponent'),'DrivingVehicle')
                 local late=t-record.at>WAIT
@@ -240,12 +247,12 @@ function Mounts.new(options)
                         if U.valid(native) and (not seated or U.key(native)==U.key(mount)) then
                             mount,vehicleSpawner=native,spawner
                         else mount=nil end
-                    end
+                    else mount=nil end
                 elseif not seated and late and t>=(record.nextScriptRead or 0) then
                     record.nextScriptRead=t+2
                     mount,vehicleSpawner=scriptMount(record)
                 end
-                if U.valid(mount) and U.key(mount)~=key then
+                if U.inWorld(mount,record.world) and U.key(mount)~=key then
                     record.mount=mount
                     record.vehicleSpawner=vehicleSpawner or mountSpawner(record,mount)
                     self.mounted=self.mounted+1
@@ -292,12 +299,14 @@ function Mounts.new(options)
                     end
                 end
             end
+            ::nextRider::
         end
     end
 
     -- The mount under a rider right now: nil once it has got off.
     local function riding(record)
-        if not record or not U.valid(record.mount) or gone(record.mount) then return nil end
+        if not record or gone(record.mount) or not U.inWorld(record.rider,record.world) or not U.inWorld(record.mount,record.world)
+            or (options.world and U.key(options.world())~=U.key(record.world)) then return nil end
         local current=U.field(U.field(record.rider,'BP_SGameDriverComponent'),'DrivingVehicle')
         return U.valid(current) and U.key(current)==U.key(record.mount) and record.mount or nil
     end
@@ -321,7 +330,7 @@ function Mounts.new(options)
     function self:fight(rider,target)
         local record=self.records[U.key(rider) or '']
         local mount=riding(record)
-        if not mount or not U.valid(target) or not options.attack then return false end
+        if not mount or not U.inWorld(target,record.world) or not options.attack then return false end
         local ok,sent=pcall(options.attack,mount,target)
         record.target=target;record.targetKey=ok and sent==true and U.key(target) or nil
         sayFight(string.format('骑兵 %s：坐骑 %s 跟着攻击 %s 调用=%s 读回=%s',record.name,className(mount),className(target),tostring(ok),tostring(ok and sent)))
@@ -331,7 +340,7 @@ function Mounts.new(options)
     function self:hold(rider,target)
         local record=self.records[U.key(rider) or '']
         local mount=riding(record)
-        if not mount or not U.valid(target) then return false end
+        if not mount or not U.inWorld(target,record.world) then return false end
         if record.targetKey~=U.key(target) then return self:fight(rider,target) end
         if not options.inCombat or not options.engage then return false end
         local okState,combat=pcall(options.inCombat,mount)
@@ -368,7 +377,7 @@ function Mounts.new(options)
                 local mount=riding(record)
                 local target=record.target
                 if options.assignedTarget then target=options.assignedTarget(record.rider) end
-                if mount and U.valid(target) and options.engage then pcall(options.engage,mount,target) end
+                if mount and U.inWorld(target,record.world) and options.engage then pcall(options.engage,mount,target) end
                 return true
             end
         end

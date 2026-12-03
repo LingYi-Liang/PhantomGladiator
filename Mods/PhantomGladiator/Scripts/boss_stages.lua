@@ -373,7 +373,32 @@ function Stages.new(options)
     local function markerKey(stage,prop,ownerKey,worldKey)
         return stage.private and (ownerKey..'/'..prop.name) or worldKey..'/'..(prop.key or prop.name)
     end
-    local function place(stage,prop,origin,yaw,world,owner,id)
+    -- Group weapons register as soon as they spawn. Only native members count as a pre-existing map group.
+    local function mapGroupPresent(scan,world,className)
+        if scan.classes[className]~=nil then return scan.classes[className] end
+        if not scan.owned then
+            scan.owned={}
+            for _,lease in pairs(shared)do
+                if lease.group and U.inWorld(lease.actor,world) and not gone(lease.actor) then
+                    local key=U.key(lease.actor)
+                    if key then scan.owned[key]=true end
+                end
+            end
+        end
+        local ok,values=pcall(options.findAll,className)
+        local list=ok and (values==nil and {} or U.array(values))
+        if not list then return nil end
+        for _,actor in ipairs(list)do
+            local key=U.key(actor)
+            if key and not scan.owned[key] and U.inWorld(actor,world) and not gone(actor) then
+                local named,name=pcall(function()return actor:GetFName():ToString()end)
+                if not named or type(name)~='string' then return nil end
+                if not name:find('^Default__') then scan.classes[className]=true;return true end
+            end
+        end
+        scan.classes[className]=false;return false
+    end
+    local function place(stage,prop,origin,yaw,world,owner,id,groupScan)
         local mine=shared[id]
         if mine and not gone(mine.actor) then
             mine.users=mine.users+1
@@ -387,7 +412,11 @@ function Stages.new(options)
         local cls=options.findClass and options.findClass(path)
         local lib=options.statics and options.statics()
         local okAll,list=false,nil
-        if not stage.private then okAll,list=pcall(options.findAll,prop.name..'_C') end
+        if prop.group then
+            local present=mapGroupPresent(groupScan,world,prop.name..'_C')
+            if present==true then return prop.name..'=沿用本地图原生物件','map' end
+            if present==nil then self.failures=self.failures+1;return prop.name..'=本地图物件名单待读回','failed' end
+        elseif not stage.private then okAll,list=pcall(options.findAll,prop.name..'_C') end
         for _,actor in ipairs(okAll and type(list)=='table' and list or {})do
             if not U.inWorld(actor,world) or gone(actor) then goto nextMapActor end
             local okName,own=pcall(function()return actor:GetFName():ToString()end)
@@ -428,7 +457,11 @@ function Stages.new(options)
             return prop.name..'=生成没返回有效对象','failed'
         end
         local finished=pcall(function()lib:FinishSpawningActor(actor,t,1)end)
-        shared[id]={actor=actor,users=1,class=cls}
+        shared[id]={actor=actor,users=1,class=cls,group=prop.group}
+        if prop.group then
+            local key=U.key(actor)
+            if key then groupScan.owned[key]=true end
+        end
         local quiet=pcall(function()actor:SetActorEnableCollision(false)end)
         local okCollision,collision=pcall(function()return actor:GetActorEnableCollision()end)
         -- Components that would show (左殇's house): hidden, the actor and its own effects stay.
@@ -529,6 +562,11 @@ function Stages.new(options)
 
     -- Before FinishSpawn. Not a staged boss: nothing happens and nil comes back.
     local fireLookupPath='/Script/Engine.GameplayStatics:GetActorOfClass'
+    local function fireWorld(record,actor,ability)
+        local w=record.world
+        if options.world then w=options.world() end
+        if U.key(w)==record.worldKey and U.inWorld(actor,w) and U.inWorld(ability,w) then return w end
+    end
     local function fireLookup(_,context,class)
         if options.inGameThread and not options.inGameThread() then return end
         local cls=U.unwrap(class)
@@ -539,14 +577,16 @@ function Stages.new(options)
         if U.className(ability)~='GA_GuiChai_Red_Passive_Summon_C' then return end
         local got,actor=pcall(function()return ability:GetAvatarActorFromActorInfo()end)
         local key=got and U.key(U.unwrap(actor));local record=key and self.records[key]
-        if not record or not record.stage.private or record.released or not U.valid(record.actor)
-            or options.world and U.key(options.world())~=record.worldKey then return end
+        if not record or not record.stage.private or record.released or not U.valid(record.actor) then return end
+        local world=fireWorld(record,U.unwrap(actor),ability)
+        if not world then return end
         if record.solo then
             if options.firePassive then options.firePassive(ability) end
             return
         end
         local mine=record.markerClasses and record.markerClasses[U.key(cls)]
-        if mine and U.key(mine.class)==U.key(cls) and not gone(mine.actor) and U.key(U.field(mine.actor,'Owner'))==key then
+        if mine and U.key(mine.class)==U.key(cls) and not gone(mine.actor) and U.inWorld(mine.actor,world)
+            and U.key(U.field(mine.actor,'Owner'))==key then
             if not record.lookups then record.lookups={} end
             if not record.lookups[name] then
                 record.lookups[name]=true;say('火流星召援点归属读回 '..key..' '..name..' -> '..tostring(U.key(mine.actor)))
@@ -557,6 +597,8 @@ function Stages.new(options)
     function self:firePoints(actor,ability)
         local key=U.key(actor);local r=key and self.records[key]
         if not r or r.solo or not r.stage.private or not r.markerClasses or not U.valid(ability) then return end
+        local world=fireWorld(r,actor,ability)
+        if not world then return end
         local abilityKey=U.key(ability)
         if r.abilityKey~=abilityKey then r.abilityKey=abilityKey;r.pointReads=0;r.readAfter=0;r.pointsReady=false end
         local t=now()
@@ -565,14 +607,14 @@ function Stages.new(options)
         local matched=0
         for _,field in ipairs({'SummonPoint_01','SummonPoint_02','SnapPoint_01','SnapPoint_02'})do
             local lease=r.leases[key..'/BP_Monster_GuiChai_Red_'..field]
-            if lease and not gone(lease.actor) and U.key(U.field(lease.actor,'Owner'))==key then
+            if lease and not gone(lease.actor) and U.inWorld(lease.actor,world) and U.key(U.field(lease.actor,'Owner'))==key then
                 local current,readable=U.field(ability,field)
                 if readable and U.key(current)~=U.key(lease.actor) then pcall(function()ability[field]=lease.actor end) end
                 if U.key(U.field(ability,field))==U.key(lease.actor) then matched=matched+1 end
             end
         end
         local base=r.leases[key..'/BP_Monster_GuiChai_Red_SummonBase']
-        local bound=base and not gone(base.actor) and U.key(U.field(base.actor,'Owner'))==key
+        local bound=base and not gone(base.actor) and U.inWorld(base.actor,world) and U.key(U.field(base.actor,'Owner'))==key
             and options.fireBase and options.fireBase(actor,base.actor)==true
         r.pointsReady=matched==4 and bound==true
         say('火流星召援被动点位读回='..matched..'/4 黑板中心相符='..tostring(bound==true)..' 本体='..key)
@@ -588,7 +630,7 @@ function Stages.new(options)
         if stage.private then
             if not key or not stageHook(fireLookupPath,fireLookup,'火流星召援点') then return {ok=false,required=true} end
             if reinforcements==false then
-                self.records[key]={actor=actor,key=key,name=name,stage=stage,at=now(),solo=true,leases={},worldKey=U.key(world)}
+                self.records[key]={actor=actor,key=key,name=name,stage=stage,at=now(),solo=true,leases={},world=world,worldKey=U.key(world)}
                 return {ok=true}
             end
         end
@@ -613,6 +655,7 @@ function Stages.new(options)
         end
         local leases=previous and previous.leases or {}
         local parts,groups={},{}
+        local groupScan=stage.groups and {classes={}}
         for _,prop in ipairs(stage.props)do
             local id=markerKey(stage,prop,key,worldKey)
             local mine=leases[id]
@@ -621,7 +664,7 @@ function Stages.new(options)
                 text,result=prop.name..'=沿用本角色已登记的物件','shared'
             else
                 local before=shared[id];local users=before and before.users or 0
-                text,result=place(stage,prop,origin,yaw,world,actor,id)
+                text,result=place(stage,prop,origin,yaw,world,actor,id,groupScan)
                 local acquired=shared[id]
                 if acquired and (acquired~=before or acquired.users>users) then leases[id]=acquired end
             end
@@ -650,6 +693,7 @@ function Stages.new(options)
         record.identity,record.leases,record.worldKey=identity,leases,worldKey
         self.records[key]=record
         if stage.private then
+            record.world=world
             record.markerClasses={}
             for _,prop in ipairs(stage.props)do
                 local lease=leases[markerKey(stage,prop,key,worldKey)]

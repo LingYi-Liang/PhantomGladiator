@@ -46,6 +46,25 @@ StaticFindObject=function(path)
     if path=='/Script/GameplayAbilities.AbilitySystemBlueprintLibrary:IsValid' then return check end
 end
 local adapter=Stats.new();assert(adapter:snapshot(actor))
+do
+    local owner=attributes.GetOuter;local checks=0
+    function attributes:GetOuter()checks=checks+1;return owner(self) end
+    for _=1,120 do assert(adapter:snapshot(actor)) end
+    print('MEASURE 120 full spawn snapshots: ownership traversals='..checks)
+    assert(checks<=240 and checks>=120)
+    attributes.GetOuter=owner
+    local replacement=object(901,{GetOuter=owner})
+    setmetatable(replacement,{__index=attributes})
+    replacement.Health=struct(900);replacement.Health_Max=struct(900)
+    local attack=attributes.Attack
+    attributes.Attack=setmetatable({type=attack.type},{__index=function(_,k)
+        if k=='CurrentValue' then actor.AttributeSetBase=replacement end
+        return attack[k]
+    end})
+    local mixed=adapter:snapshot(actor)
+    assert(not mixed,'an attribute set replaced mid-read must not become a mixed baseline')
+    attributes.Attack=attack;actor.AttributeSetBase=attributes
+end
 assert(adapter:writeBase(actor,'Attack',70) and adapter:nativeValue(actor,'Attack')==70 and calls==1)
 assert(adapter:writeBase(actor,'Health_Min',100) and adapter:nativeValue(actor,'Health_Min')==100 and attributes.Health_Min.BaseValue==100)
 for _,field in ipairs(Stats.fields)do assert(field~='Health_Min','matching NPCs must never copy the observer health floor')end

@@ -157,19 +157,16 @@ function Stats.new()
         return data
     end
     function self:snapshot(actor)
+        local set,why=attributeSet(actor);if not set then return nil,why end
+        local key=U.key(set);if not key then return nil,'属性集标识不可读' end
         local result={}
-        for _,field in ipairs(Stats.fields)do
-            local entry,why=self:read(actor,field);if not entry then return nil,why end
-            result[field]=entry
+        for _,list in ipairs({Stats.fields,{'Health','Shachi'},Stats.levelOneFields})do
+            for _,field in ipairs(list)do
+                local entry,err=readField(set,field);if not entry then return nil,err end
+                result[field]=entry
+            end
         end
-        for _,field in ipairs({'Health','Shachi'})do
-            local entry,why=self:read(actor,field);if not entry then return nil,why end
-            result[field]=entry
-        end
-        for _,field in ipairs(Stats.levelOneFields)do
-            local entry,why=self:read(actor,field);if not entry then return nil,why end
-            result[field]=entry
-        end
+        if U.key(attributeSet(actor))~=key then return nil,'读取期间属性集已更换或归属不可读' end
         if result.Health_Max.current<=0 or result.Shachi_Max.current<=0 or result.Attack.current<=0 then
             return nil,'生命/杀气上限或攻击不是有效的正数，不能作为数值对齐对象'
         end
