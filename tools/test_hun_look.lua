@@ -107,6 +107,8 @@ local function fixture(opts)
         function c:SetEnableAnimation(v)self.animOn=v end
         function c:IsVisible()return self.visible end
         function c:SetVisibility(v,children)assert(children==false);self.visible=v end
+        function c:SetRenderInMainPass(v)self.bRenderInMainPass=v end
+        function c:SetRenderInDepthPass(v)self.bRenderInDepthPass=v end
         function c:DoesSocketExist(s)return s=='head'end
         function c:GetSocketLocation(s)assert(s=='head');return h.headGap and vec(0,0,170+h.headGap) or h.headAt end
         function c:SetClothAsset(asset)
@@ -476,6 +478,12 @@ local function wearer(h,opts)
     if not opts.wholeModel then
         local pose=function()return instance(h.copyPose,h)end
         local head=comp('SkeletalMeshComponent','meshhead',opts.headAsset or asset('SkeletalMesh','Hun_Head_Mod'),mesh,{inst=pose(),AnimClass=h.copyPose,ComponentTags={'GhostTrailMesh','SlicedUpperBody'}})
+        if opts.replacement then
+            local new=comp('SkeletalMeshComponent','ReplacementFace',asset('SkeletalMesh','OutfitFace'),mesh,{inst=pose(),AnimClass=h.copyPose})
+            if opts.declared then p.meshhead=new end
+            if opts.hiddenOld then head.bHiddenInGame=true end
+            if opts.renderMask then head.bRenderInMainPass=false;head.bRenderInDepthPass=false end
+        end
         comp('SkeletalMeshComponent','Hun_Hat01',nil,head,{bHiddenInGame=true})
         comp('SkeletalMeshComponent','meshBrowLashCard',asset('SkeletalMesh','Brow_Mod'),head,{inst=pose(),AnimClass=h.copyPose})
         comp('SkeletalMeshComponent','meshScarf',nil,mesh,{inst=pose(),AnimClass=h.copyPose})
@@ -865,4 +873,36 @@ test('an externally replaced combat mesh never regains the old head or gets over
         h.look:cleanup(h.r,'leave');assert(h.mesh.asset==external and h.mesh.AnimClass==h.npc,'cleanup cannot rewrite the external presentation')
     end
 end)
-print('hun look: PASS '..n..' mesh/anim-class/full-look/cloth/readback/undo/breaker checks; native gameplay remains unverified')
+local function renders(comp)return comp and not comp.destroying and comp.visible~=false and comp.bRenderInMainPass~=false end
+for _,mode in ipairs({'player','snapshot'})do
+    for _,method in ipairs({'declared','hidden-declared','render-mask'})do
+        local h=fixture({steps=FOLLOW})
+        local w=wearer(h,{replacement=true,declared=method~='render-mask',hiddenOld=method=='hidden-declared',renderMask=method=='render-mask'})
+        h.r.loadout={appearance=mode}
+        h:apply()
+        local old=partOf(h,w.assets.Hun_Head_Mod);local face=partOf(h,w.assets.OutfitFace)
+        print('MEASURE head selection',mode,method,'old',not not renders(old),'replacement',not not renders(face))
+        assert(renders(face) and not renders(old),'both source heads were rendered or the selected face was dropped')
+        if method=='render-mask' then assert(w.meshhead.bRenderInMainPass==false and w.meshhead.bRenderInDepthPass==false)
+        else assert(w.meshhead.bRenderInMainPass==nil) end
+        assert(w.meshhead.bHiddenInGame==(method=='hidden-declared' and true or nil))
+        h.look:hideParts(h.r);h.look:restoreDeathVisibility(h.r)
+        assert(renders(face) and not renders(old));h.look:cleanup(h.r,'test')
+    end
+end
+do
+    local h,w,_,current=activeRigFixture()
+    local old=partOf(h,w.assets.Hun_Head_Mod)
+    assert(not renders(old) and renders(current))
+    old:SetVisibility(true,false)
+    for t=13,25 do h.look:maintainAppearance(h.r,t) end
+    print('MEASURE resurfaced old head',not not renders(old),'current',not not renders(current))
+    assert(not renders(old) and renders(current),'the native visibility refresh exposed the previous outfit head')
+    old:SetVisibility(true,false);h.look:hideParts(h.r);h.look:restoreDeathVisibility(h.r)
+    print('MEASURE revived old head',not not renders(old),'current',not not renders(current))
+    assert(not renders(old) and renders(current),'revival exposed a retired head')
+    w.CharacterMesh0.SkinnedAsset=w.assets.Hun_MoTian_Body_Simple;w.meshhead.SkinnedAsset=w.assets.Hun_Head_Mod
+    for t=26,45 do h.look:maintainAppearance(h.r,t) end
+    assert(renders(old) and current.destroying,'switching back should restore one original head')
+end
+print('hun look: PASS '..n..' appearance checks plus replacement head selection, native visibility refresh and revival')

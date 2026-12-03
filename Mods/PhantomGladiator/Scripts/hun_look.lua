@@ -263,6 +263,17 @@ function Look.new(o)
         local got,visible=call(comp,'IsVisible')
         return got and visible==false
     end
+    local function disabledPass(comp,field)
+        local value=U.field(comp,field)
+        return value==false or value==0
+    end
+    local function declaredHead(player)
+        local comp=U.field(player,HEAD_NAME)
+        if not U.valid(comp) then return end
+        local _,owner=call(comp,'GetOwner')
+        local ownerKey=U.key(owner)
+        if ownerKey and ownerKey==U.key(player) and assetOf(comp) then return comp end
+    end
     local function transform(t)
         if not t then return end
         local result={}
@@ -315,7 +326,10 @@ function Look.new(o)
         local meshClass,clothClass=object(Look.PATHS.meshClass),object(Look.PATHS.clothClass)
         if not meshClass then return nil,'SkeletalMeshComponent 类没载入'end
         local playerKey=U.key(player)
+        if not playerKey then return nil,'玩家身份未读回' end
         local outfit={source='玩家当前',followed=true,body=body,bodySource=source,parts={},cloth={},separateBody=theirKey~=ourKey}
+        local declaredKey=U.key(declaredHead(player))
+        local namedHead,selectedHead
         local used,left,count={[HEAD_NAME]=false},{},0
         local queue,seen,i={{comp=source,name='Mesh',kept=source}},{},1
         while i<=#queue do
@@ -343,9 +357,9 @@ function Look.new(o)
                         local parentName=node.name
                         local kept=node.kept
                         if not asset then left[#left+1]=name..'（空）'
-                        elseif hiddenPart(child)then
+                        elseif hiddenPart(child) and not (name==HEAD_NAME and declaredKey and declaredKey~=key) then
                             -- A hidden hat is the outfit's own setting; a hidden head is a temporary state of the player.
-                            if name==HEAD_NAME then return nil,'玩家的头当前被隐藏（过场或特殊状态），照抄会没有头'end
+                            if name==HEAD_NAME or key==declaredKey then return nil,'玩家的头当前被隐藏（过场或特殊状态），照抄会没有头'end
                             left[#left+1]=name..'（隐藏）'
                         elseif count>=Look.MAX_FOLLOWED then return nil,'外观超过 '..Look.MAX_FOLLOWED..' 件，无法完整复制'
                         else
@@ -385,8 +399,11 @@ function Look.new(o)
                                     if U.key(leader)==U.key(source) then spec.poseParent='Mesh'
                                     elseif U.key(leader)==U.key(node.comp) then spec.poseParent=parentName end
                                 end
-                                if (name==HEAD_NAME or U.key(child)==U.key(U.field(player,HEAD_NAME))) and parentName=='Mesh'and not outfit.head then spec.head=true;outfit.head=spec
-                                else outfit.parts[#outfit.parts+1]=spec end
+                                spec.noMainPass=disabledPass(child,'bRenderInMainPass')
+                                spec.noDepthPass=disabledPass(child,'bRenderInDepthPass')
+                                if key==declaredKey then selectedHead=spec end
+                                if name==HEAD_NAME and parentName=='Mesh' then namedHead=spec end
+                                outfit.parts[#outfit.parts+1]=spec
                             end
                             if omitted then spec.socket=nil end
                             parentName,kept=unique,child
@@ -395,6 +412,18 @@ function Look.new(o)
                     end
                 end
             end
+        end
+        if declaredKey and not selectedHead then return nil,'当前头部未在玩家自己的外观树中读回' end
+        if selectedHead and namedHead and selectedHead~=namedHead then
+            -- Keep sockets and pose for attached parts, but never draw the superseded face.
+            namedHead.noMainPass=true;namedHead.noDepthPass=true
+        end
+        outfit.head=(selectedHead and selectedHead.parent=='Mesh' and selectedHead) or namedHead
+        local signaturePart=selectedHead or outfit.head
+        outfit.signatureHead=signaturePart and signaturePart.source
+        if outfit.head then
+            outfit.head.head=true
+            for index,spec in ipairs(outfit.parts)do if spec==outfit.head then table.remove(outfit.parts,index);break end end
         end
         local function names(list)local t={};for _,spec in ipairs(list)do t[#t+1]=spec.name..'='..short(spec.object)end;return table.concat(t,',')end
         say('跟随玩家外观 实例='..r.name..' 只读玩家：身体='..short(body)..' 头='..(outfit.head and short(outfit.head.object)or'无')
@@ -481,17 +510,32 @@ function Look.new(o)
         for _,part in ipairs(r.parts or{})do if part.name==name and not part.gone then return part end end
     end
     local function ownsPart(part)
-        if not part.key or U.key(part.comp)~=part.key or type(part.fullName)~='string' then return false end
+        if part.gone then return false end
+        local actual=U.key(part.comp)
+        if actual and part.key and actual~=part.key then return false end
+        if not actual then
+            local ok,valid=pcall(function()return part.comp:IsValid()end)
+            if ok and valid==false then return false end
+        end
+        if not actual or not part.key or type(part.fullName)~='string' then return nil end
         local _,now=call(part.comp,'GetFullName')
         local _,owner=call(part.comp,'GetOwner')
         local ownerKey=U.key(owner)
-        return now==part.fullName and ownerKey~=nil and ownerKey==U.key(part.owner)
+        local expected=U.key(part.owner)
+        if (type(now)=='string' and now~=part.fullName) or (ownerKey and expected and ownerKey~=expected) then return false end
+        if type(now)=='string' and ownerKey and expected then return true end
     end
     -- K2_DestroyComponent on one registered part, read back with IsBeingDestroyed. Returns a short text.
     local function destroyPart(part)
         if part.gone then return part.name..'=已销毁过'end
-        if not U.valid(part.comp)then part.gone=true;return part.name..'=已无效'end
-        if not ownsPart(part) then
+        if not U.valid(part.comp)then
+            local read,valid=pcall(function()return part.comp:IsValid()end)
+            if read and valid==false then part.gone=true;return part.name..'=已无效' end
+            return part.name..'=有效性待读回'
+        end
+        local own=ownsPart(part)
+        if own==nil then return part.name..'=归属待读回' end
+        if not own then
             part.gone=true;return part.name..'=不再属于该实例'
         end
         local _,already=call(part.comp,'IsBeingDestroyed')
@@ -549,6 +593,8 @@ function Look.new(o)
         local part,why=newComponent(r,assets.meshClass,spec,'mesh')
         if not part then say('部件 '..spec.name..' 实例='..r.name..'；'..why);return false end
         local comp=part.comp
+        if spec.noMainPass and (not call(comp,'SetRenderInMainPass',false) or not disabledPass(comp,'bRenderInMainPass')) then return false end
+        if spec.noDepthPass and (not call(comp,'SetRenderInDepthPass',false) or not disabledPass(comp,'bRenderInDepthPass')) then return false end
         local socket=spec.socket or'None'
         local attached=call(comp,'K2_AttachToComponent',parent,fname(socket),SNAP,SNAP,SNAP,false)
         local assigned=call(comp,'SetSkeletalMeshAsset',asset)
@@ -593,6 +639,8 @@ function Look.new(o)
         local socketText=text(gotSocket)or'?'
         local verified=attached==true and assigned==true and animated==true and U.key(gotParent)==U.key(parent) and placePart(comp,spec)
             and socketText==socket and U.key(gotAsset)==U.key(asset)and animOK
+            and (not spec.noMainPass or disabledPass(comp,'bRenderInMainPass'))
+            and (not spec.noDepthPass or disabledPass(comp,'bRenderInDepthPass'))
         local gap=(spec==Look.HEAD or spec.head) and not spec.static and headGap(comp,mesh) or nil
         say('部件 读回 实例='..r.name..' '..spec.name..' 挂在='..short(gotParent)..'@'..socketText..'（应为 '..short(parent)..'@'..socket..'） 资源='..short(gotAsset)
             ..' '..(modeText or('动画实例='..tostring(classText)))..' 可见='..tostring(visible)..' 常驻姿势='..tostring(ticked)..' 标签='..tags
@@ -620,6 +668,8 @@ function Look.new(o)
                     if not U.valid(asset) then asset=U.field(child,'ClothAsset') end
                     if U.key(owner) and U.key(childOwner)==U.key(owner) and U.key(asset) then
                         attached[#attached+1]=name..'='..U.key(child)..'/'..U.key(asset)
+                            ..(disabledPass(child,'bRenderInMainPass') and '/no-color' or '')
+                            ..(disabledPass(child,'bRenderInDepthPass') and '/no-depth' or '')
                     end
                 end
             end
@@ -638,7 +688,7 @@ function Look.new(o)
         sampleAt,samplePlayer,sampleKey=now,pk,nil
         local source=U.field(player,'Mesh')
         if not U.valid(source) or hiddenPart(source) then return end
-        local head=U.field(player,HEAD_NAME)
+        local head=declaredHead(player)
         if not U.valid(head) then
             for _,child in ipairs(U.array(U.field(source,'AttachChildren')) or {})do
                 if short(child)==HEAD_NAME then head=child;break end
@@ -852,7 +902,7 @@ function Look.new(o)
         r.headName=outfit.head and outfit.head.name or nil;r.followed=outfit.followed
         if outfit.followed then
             r.expectedGap=outfit.head and headGap(outfit.head.source,outfit.bodySource) or 0
-            if not r.snapshotLook then r.baseSignature=signature(outfit.bodySource,outfit.body,outfit.head and outfit.head.source) end
+            if not r.snapshotLook then r.baseSignature=signature(outfit.bodySource,outfit.body,outfit.signatureHead) end
         end
         if outfit.bodySource then copyMaterials(r,mesh,outfit.bodySource,'身体')end
         local extras={}
@@ -1258,7 +1308,7 @@ function Look.new(o)
             if nextRigAssemblyAt and now<nextRigAssemblyAt and nextRigAssemblyAt-now<=.25 then return end
             nextRigAssemblyAt=now+.25
             local outfit=readOutfit(r,mesh,true)
-            if outfit and signature(outfit.bodySource,outfit.body,outfit.head and outfit.head.source)==key
+            if outfit and signature(outfit.bodySource,outfit.body,outfit.signatureHead)==key
                 and rig:stage(r,mesh,outfit,key) then
                 say('复查玩家换装，等待整套外观姿势 实例='..r.name..' 外观网格='..short(outfit.body))
                 return
@@ -1304,6 +1354,7 @@ function Look.new(o)
             end
         end
         if #restored>0 then say('重生部件可见读回 实例='..r.name..' '..table.concat(restored,' ')) end
+        if r.activeRig then rig:driverReady(r,r.activeRig.driver) end
     end
     -- The body left the arena or its death readback ended: every part still registered is destroyed and read back.
     function self:cleanup(r,why)

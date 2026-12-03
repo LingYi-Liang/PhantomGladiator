@@ -75,6 +75,18 @@ function Rig.new(o)
         end
         return true
     end
+    local function partAsset(p)
+        local _,asset=call(p.comp,p.kind=='cloth' and 'GetClothAsset' or 'GetSkeletalMeshAsset')
+        if p.kind=='cloth' and not U.valid(asset) then _,asset=call(p.comp,'GetAsset') end
+        return U.key(asset)
+    end
+    local function samePart(entry)
+        if entry.part.gone then return false end
+        local own=o.owns(entry.part)
+        if own~=true then return own end
+        local key=partAsset(entry.part)
+        if key then return key==entry.asset end
+    end
     function self:discard(r,slot)
         local group=r[slot]
         if group then
@@ -124,8 +136,9 @@ function Rig.new(o)
             local restored=true
             local _,asset=call(mesh,'GetSkeletalMeshAsset')
             if old.mesh==U.key(mesh) and old.asset==U.key(asset) then
-                for _,p in ipairs(old.parts)do
-                    if o.owns(p) and not setVisible(p.comp,true) then restored=false end
+                for _,entry in ipairs(old.parts)do
+                    local owned=samePart(entry)
+                    if owned==nil or (owned and not setVisible(entry.part.comp,true)) then restored=false end
                 end
             end
             if old.mesh==U.key(mesh) then
@@ -135,24 +148,27 @@ function Rig.new(o)
             if restored then r.rigBaseline=nil end
             return restored
         end
-        if r.rigBaseline then return true end
+        if r.rigBaseline then return self:driverReady(r,mesh) end
         local wasVisible=visible(mesh)
         local tick=U.field(mesh,'VisibilityBasedAnimTickOption')
         if wasVisible~=true or type(tick)~='number' then return false end
         local _,asset=call(mesh,'GetSkeletalMeshAsset')
         local old={mesh=U.key(mesh),asset=U.key(asset),visible=wasVisible,tick=tick,parts={}}
-        r.rigBaseline=old
-        mesh.VisibilityBasedAnimTickOption=0
-        if U.field(mesh,'VisibilityBasedAnimTickOption')~=0 or not setVisible(mesh,false) then return false end
         for _,p in ipairs(r.parts or {})do
-            if not p.gone and o.owns(p) then
-                if visible(p.comp) then
-                    old.parts[#old.parts+1]=p
-                    if not setVisible(p.comp,false) then return false end
+            if not p.gone then
+                local owned=o.owns(p)
+                if owned==nil then return false end
+                local shown=owned and visible(p.comp)
+                if shown==nil then return false end
+                if shown then
+                    local asset=partAsset(p)
+                    if not asset then return false end
+                    old.parts[#old.parts+1]={part=p,asset=asset}
                 end
             end
         end
-        return true
+        r.rigBaseline=old
+        return self:driverReady(r,mesh)
     end
     function self:aligned(group,repair)
         if not group or not group.root or not group.parts[1] or not o.owns(group.parts[1]) or
@@ -186,7 +202,15 @@ function Rig.new(o)
             held.tick=tick;mesh.VisibilityBasedAnimTickOption=0
             if U.field(mesh,'VisibilityBasedAnimTickOption')~=0 then return false end
         end
-        return visible(mesh)==false or setVisible(mesh,false)
+        if visible(mesh)~=false and not setVisible(mesh,false) then return false end
+        -- A native visibility refresh can unhide children independently of the driver.
+        for _,entry in ipairs(held.parts)do
+            if visible(entry.part.comp)==true then
+                local owned=samePart(entry)
+                if owned==nil or (owned and not setVisible(entry.part.comp,false)) then return false end
+            end
+        end
+        return true
     end
     function self:commit(r,mesh)
         local group=r.pendingRig

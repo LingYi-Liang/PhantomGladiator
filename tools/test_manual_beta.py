@@ -52,7 +52,7 @@ def main():
                 "/main:PhantomGladiator.ManualBetaTest", f"/out:{exe}",
                 *[f"/r:{r}" for r in helper["REFS"]],
                 *[f"/r:{folder / dll}" for dll in helper["WEBVIEW2"]],
-                *[str(ROOT / f"desktop/{name}") for name in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs")],
+                *[str(ROOT / f"desktop/{name}") for name in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs", "Hotfix.cs")],
                 str(ROOT / "tools/test_manual_beta.cs"),
             ], check=True)
             subprocess.run([

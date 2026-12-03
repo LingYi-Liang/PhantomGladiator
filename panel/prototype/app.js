@@ -350,12 +350,17 @@
       scheduleAutoUpdate();
     }
     if (kind==="companion-manager") { cm=null; ui.statDrafts.companion=null; }
+    if (kind === "hotfix-intro" && !S.hotfix?.acknowledged && !ui.busy.has("setHotfix")) {
+      if (restore) saveHotfixPreference(false);
+      else ui.hotfixNoticePending = true;
+    }
     const arenaTeam = kind === "arena-roster" ? arenaRosterView?.origin : null;
     if (kind === "arena-roster") arenaRosterView = null;
     if (restore && prev && document.contains(prev)) prev.focus();
     else if (restore && arenaTeam) document.querySelector('.side-manage[data-team="' + arenaTeam + '"]')?.focus();
     else if (restore && kind==="companion-manager") (document.querySelector('[data-action="'+(prev?.dataset?.action || "cm-open")+'"]') || document.querySelector('[data-action="cm-open"]'))?.focus();
     if (restore && kind !== "language-support") showLanguageNotice();
+    if (restore && ui.hotfixNoticePending) showHotfixNotice();
   }
 
   // ---------- Toasts ----------
@@ -3749,6 +3754,67 @@
       <button type="button" class="btn btn-primary" data-action="show-overlay">${esc(t("desktop.overlay"))}</button></div>
       <p class="muted">${cmText("置顶操作条适用于窗口化或无边框游戏。拖动状态栏可移动，点「返回助手」恢复完整面板。","Use floating controls over a windowed or borderless game. Drag the status area to move them, or choose Full app to return.")}</p>`;
   }
+  // Script revisions are installed by the native host; the WebView only displays its persisted decision and receipts.
+  function hotfixAvailable() {
+    return !fromNexus() && S.hotfix?.supported === true && typeof RT.update?.setHotfix === "function";
+  }
+  function hotfixControlsHTML() {
+    if (!hotfixAvailable()) return "";
+    const h = S.hotfix, saving = ui.busy.has("setHotfix");
+    const status = ["checking", "current", "applied", "deferred", "localChanges", "error"].includes(h.status) ? h.status : "idle";
+    const description = !h.enabled ? t("hotfix.off") : (S.expectedBuild || "").includes("-beta-") ? t("hotfix.preview") : t("hotfix." + status);
+    const full = ["pending", "applied", "localChanges", "error"].includes(h.fullSync) ? t("hotfix.full." + h.fullSync) : "";
+    return `<div class="row"><div class="row-main"><div class="row-title">${esc(t("hotfix.title"))}</div><div class="row-desc">${esc(description)}</div></div>
+      <button class="switch" type="button" role="switch" aria-checked="${h.enabled === true}" aria-label="${esc(t("hotfix.title"))}" data-action="hotfix-toggle" ${saving ? "disabled" : ""}></button></div>
+      ${full ? `<div class="row"><span class="row-desc">${esc(full)}</span></div>` : ""}
+      ${h.revision > 0 ? `<div class="row"><span class="row-title">${esc(t("hotfix.revision", { n: h.revision }))}</span>
+        <button class="btn btn-secondary btn-sm" type="button" data-action="hotfix-notes">${esc(t("hotfix.view"))}</button></div>` : ""}`;
+  }
+  function refreshHotfixControls() {
+    const el = $("#hotfix-controls");
+    if (!el) return;
+    const active = el.contains(document.activeElement) && document.activeElement.dataset.action;
+    el.innerHTML = hotfixControlsHTML();
+    if (active) el.querySelector(`[data-action="${active}"]`)?.focus();
+  }
+  function showHotfixNotice() {
+    if (!ui.hotfixNoticePending || !hotfixAvailable() || S.hotfix.acknowledged || ui.onboarding ||
+        ui.languageNotice || dlg || document.hidden || ui.busy.has("setHotfix")) return;
+    ui.hotfixNoticePending = false;
+    openDialog("hotfix-intro", `<div class="dialog-head"><h2 id="dlg-title">${esc(t("hotfix.introTitle"))}</h2></div>
+      <div class="dialog-body"><p>${esc(t("hotfix.introBody"))}</p><p>${esc(t("hotfix.introChoice"))}</p>
+      ${(S.expectedBuild || "").includes("-beta-") ? `<p class="muted">${esc(t("hotfix.previewHint"))}</p>` : ""}</div>
+      <div class="dialog-foot"><button class="btn btn-ghost" type="button" data-action="hotfix-off">${esc(t("hotfix.keepOff"))}</button>
+      <button class="btn btn-primary" type="button" data-action="hotfix-on">${esc(t("hotfix.enable"))}</button></div>`, "dialog-sm");
+  }
+  function queueHotfixNotice() {
+    if (!hotfixAvailable() || S.hotfix.acknowledged || dlg?.kind === "hotfix-intro" || ui.busy.has("setHotfix")) return;
+    ui.hotfixNoticePending = true;
+    showHotfixNotice();
+  }
+  async function saveHotfixPreference(enabled) {
+    if (!hotfixAvailable() || ui.busy.has("setHotfix")) return;
+    ui.busy.add("setHotfix");
+    refreshHotfixControls();
+    try {
+      await RT.update.setHotfix(enabled);
+      ui.hotfixNoticePending = false;
+      if (dlg?.kind === "hotfix-intro") closeDialog();
+    } catch {
+      toast({ kind: "error", title: t("hotfix.saveFailed") });
+    } finally {
+      ui.busy.delete("setHotfix");
+      refreshHotfixControls();
+    }
+  }
+  function hotfixNotesHTML() {
+    const h = S.hotfix, lang = I18N.lang === "en" ? "en" : "zh";
+    const notes = h.notes?.[lang] || [];
+    return `<div class="dialog-head"><h2 id="dlg-title">${esc(t("hotfix.revision", { n: h.revision }))}</h2>
+      <button class="icon-btn icon-btn-sm" type="button" data-action="dialog-close" aria-label="${esc(t("common.close"))}">${icon("x")}</button></div>
+      <div class="dialog-body"><ul class="notes">${notes.map(line => `<li>${esc(line)}</li>`).join("")}</ul></div>
+      <div class="dialog-foot"><button class="btn btn-primary" type="button" data-action="dialog-close">${esc(t("common.done"))}</button></div>`;
+  }
   function settingsHTML() {
     const opt = (action, value, checked, main, sub = "", extra = "") => `<button class="option ${extra}" type="button" role="radio" aria-checked="${checked}" data-action="${action}" data-value="${value}"><span class="radio"></span><span class="option-main"><span>${main}</span>${sub ? `<small>${sub}</small>` : ""}</span></button>`;
     const sw = (key, title, desc) => `<div class="row"><div class="row-main"><div class="row-title">${esc(title)}</div><div class="row-desc">${esc(desc)}</div></div><button class="switch" type="button" role="switch" aria-checked="${ui.settings[key]}" data-action="toggle-setting" data-setting="${key}" aria-label="${esc(title)}"></button></div>`;
@@ -3783,7 +3849,7 @@
           ${ui.repairReport ? `<ul class="repair-report" style="margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.6">${ui.repairReport.map(line => `<li>${esc(repairLine(line))}</li>`).join("")}</ul>` : ""}</div></section>
       <section class="card"><div class="card-head"><h2 class="card-title">${esc(t("settings.updates"))}</h2><button class="btn btn-secondary btn-sm" type="button" data-action="open-update">${icon("refresh", "icon-sm")}${esc(t(fromNexus() ? "about.checkNexus" : "about.check"))}</button></div>
         ${fromNexus() ? `<div class="card-body"><p class="muted" style="font-size:12.5px">${esc(t("settings.updates.nexus"))}</p></div>`
-          : `<div class="rows" style="margin-top:6px">${sw("autoUpdate", t("settings.updates.auto"), t("settings.updates.autoDesc"))}</div>`}</section>
+          : `<div class="rows" style="margin-top:6px">${sw("autoUpdate", t("settings.updates.auto"), t("settings.updates.autoDesc"))}<div id="hotfix-controls">${hotfixControlsHTML()}</div></div>`}</section>
       <details class="advanced"><summary><span class="row-icon">${icon("sliders")}</span><div class="row-main"><div class="row-title">${esc(t("settings.advanced"))}</div><div class="row-desc">${esc(t("settings.advanced.desc"))}</div></div>${icon("chevron-down", "chev")}</summary>
         <div class="rows">
           <div class="row"><div class="row-main"><div class="row-title">${esc(t("settings.scan"))}</div><div class="row-desc">${esc(t("settings.scan.desc"))}</div>
@@ -3933,9 +3999,11 @@
   }
   function installedNotesHTML() {
     const announcement = installedAnnouncement();
-    if (!announcement) return "";
+    const hotfixLink = S.hotfix?.revision > 0 && hotfixAvailable()
+      ? `<button class="btn btn-secondary btn-sm" type="button" data-action="hotfix-notes">${esc(t("hotfix.revision", {n:S.hotfix.revision}))} · ${esc(t("hotfix.view"))}</button>` : "";
+    if (!announcement) return hotfixLink;
     return `<article class="installed-notes"><h3 class="preview-title">${esc(announcement.title)}</h3>
-      <p class="preview-version">${(installedVersion().includes("-") ? esc(t("update.installedNotes", { v: installedVersion(), base: S.appVersion })) : "v"+esc(installedVersion()))}</p>${previewNotesBody(announcement)}</article>`;
+      <p class="preview-version">${(installedVersion().includes("-") ? esc(t("update.installedNotes", { v: installedVersion(), base: S.appVersion })) : "v"+esc(installedVersion()))}</p>${previewNotesBody(announcement)}${hotfixLink}</article>`;
   }
   function releaseHistoryHTML(installedNotesShown = false) {
     const installed = installedVersion();
@@ -4030,6 +4098,7 @@
       case "ready":
         return head(t("update.title")) + `<div class="dialog-body">
             <div class="callout callout-green">${icon("shield")}<div class="callout-body"><strong>${esc(t("update.verified"))}</strong><span>${esc(t("update.verified.body", { v: info.version }))}</span></div></div>
+            ${u.installError ? `<div class="callout callout-amber" role="status" style="margin-top:10px">${icon("alert")}<div class="callout-body"><strong>${esc(t("toast.installFailed"))}</strong><span>${esc(u.installError)}</span></div></div>` : ""}
             ${S.gameRunning ? `<div class="callout callout-amber" style="margin-top:10px">${icon("alert")}<div class="callout-body"><strong>${esc(t("update.gameRunning.title"))}</strong><span>${esc(t("update.gameRunning.body"))}</span><div class="callout-actions"><button class="btn btn-secondary btn-sm" type="button" data-action="update-game-closed">${esc(t("update.gameClosed"))}</button></div></div></div>` : ""}
             <p style="margin-top:12px">${esc(t("update.keep"))}</p>
           </div>
@@ -4101,6 +4170,7 @@
   }
   async function downloadUpdate() {
     const u = ui.update;
+    u.installError = "";
     u.phase = "downloading";
     try {
       // Automatic: a line that fails hands over to the next one. A cancel stops here.
@@ -4131,10 +4201,25 @@
   }
   async function installUpdate() {
     const u = ui.update;
+    if (u.phase !== "ready" || fromNexus()) return;
+    u.installError = "";
     u.phase = "installing";
     setDialog(updateHTML());
-    await RT.update.install();
-    u.phase = "done";
+    try {
+      await RT.update.install();
+      u.phase = "done";
+    } catch (error) {
+      const code = error?.code;
+      if (code === "verify") {
+        u.phase = "available";
+        toast({ kind:"error", title:t("toast.installFailed"), body:t("update.redownload") });
+      } else {
+        u.phase = "ready";
+        u.installError = code === "gameRunning" ? t("reason.gameRunning")
+          : ["gameFilesBusy", "updateBusy"].includes(code) ? t("reason.gameFilesBusy")
+          : error?.detail || (!code && error?.message) || t("update.installRetry");
+      }
+    }
     if (dlg?.kind === "update") setDialog(updateHTML());
     renderTopbar();
   }
@@ -4408,6 +4493,7 @@
     renderOnboarding();
     go("arena");
     showLanguageNotice();
+    if (ui.hotfixNoticePending) showHotfixNotice();
     scheduleAutoUpdate();
   }
   // A background check never interrupts the first-run guide; it runs once the guide is closed.
@@ -4514,6 +4600,16 @@
     "show-overlay": () => RT.appearance?.overlay().catch(e=>toast({kind:"error",title:t("desktop.overlay"),body:e.message})),
     "open-author-notice": () => openDialog("author-notice", authorNoticeHTML()),
     "open-update": () => { closePopover(); openUpdate(); },
+    "hotfix-on": () => saveHotfixPreference(true),
+    "hotfix-off": () => saveHotfixPreference(false),
+    "hotfix-toggle": () => {
+      if (!hotfixAvailable()) return;
+      if (!S.hotfix.acknowledged) queueHotfixNotice();
+      else saveHotfixPreference(!S.hotfix.enabled);
+    },
+    "hotfix-notes": () => {
+      if (hotfixAvailable() && S.hotfix.revision > 0) openDialog("hotfix-notes", hotfixNotesHTML());
+    },
     "open-history": el => { if (el.dataset.toastId) dismissToast(el.dataset.toastId); openHistory(); },
     "clear-queue": () => clearQueue(),
     eyes_player: () => run("eyes_player", {ok:() => t("eyes.started")}),
@@ -5083,6 +5179,13 @@
         if (ui.onboarding) renderOnboarding();
         else if (ui.page === "settings" || ui.page === "about") renderPage();
         if (dlg?.kind === "update") setDialog(updateHTML());
+        queueHotfixNotice();
+        break;
+      case "hotfix":
+        refreshHotfixControls();
+        if (dlg?.kind === "hotfix-notes") setDialog(hotfixNotesHTML());
+        if (event.applied && !document.hidden && !ui.onboarding) toast({kind:"info",title:t("hotfix.receipt", {n:S.hotfix.revision}),
+          actions:[{label:t("hotfix.view"),action:"hotfix-notes"}]});
         break;
       case "state": {
         // RealRuntime names the parts whose data changed, so polling never re-renders what the player is using.
@@ -5142,5 +5245,7 @@
   renderAll();
   scheduleSync();
   showLanguageNotice();
+  queueHotfixNotice();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.hotfixNoticePending) showHotfixNotice(); });
   scheduleAutoUpdate();
 })();

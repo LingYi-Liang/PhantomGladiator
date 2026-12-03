@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -245,6 +246,9 @@ def main() -> None:
     parser.add_argument("--channel", choices=["github", "nexus"], default="github")
     args = parser.parse_args()
     nexus = args.channel == "nexus"
+    if mod_build() == "v" + args.version:
+        verify = runpy.run_path(str(ROOT / "tools/release/hotfix.py"))["verify_full_package"]
+        verify(ROOT, args.version)
 
     name = f"PhantomGladiator-{args.version}" + ("-nexus" if nexus else "")
     out = args.out / name
@@ -276,6 +280,10 @@ def main() -> None:
     scripts.mkdir(parents=True)
     for lua in sorted((ROOT / "Mods/PhantomGladiator/Scripts").glob("*.lua")):
         shutil.copy2(lua, scripts / lua.name)
+    if not nexus:
+        base_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in sorted(scripts.glob("*.lua")) if p.name.lower() != "config.lua"}
+        (app / "hotfix-base.json").write_text(json.dumps(base_hashes, indent=2) + "\n", encoding="utf-8")
     seed = app / "payload" / "seed"
     seed.mkdir()
     for f in SEED_FILES:
@@ -307,6 +315,7 @@ def main() -> None:
     if nexus:
         info.update(channel="nexus", manifests=[])
     if args.channel == "github":
+        info["hotfixSchema"] = 1
         notes = preview_release_notes(ui / "preview-notes.js", args.version, info["modBuild"])
         if notes:
             info["notes"] = notes
@@ -330,7 +339,7 @@ def main() -> None:
     subprocess.run([str(CSC), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/utf8output", "/codepage:65001",
                     *(["/define:NEXUS"] if nexus else []),
                     f"/out:{out / 'PhantomGladiator.exe'}", f"/win32icon:{icon}", f"/win32manifest:{build / 'app.manifest'}", *refs,
-                    str(ROOT / "desktop/PhantomGladiator.cs"), str(ROOT / "desktop/AppUpdate.cs"), str(ROOT / "desktop/ManualBeta.cs")], check=True)
+                    str(ROOT / "desktop/PhantomGladiator.cs"), str(ROOT / "desktop/AppUpdate.cs"), str(ROOT / "desktop/ManualBeta.cs"), str(ROOT / "desktop/Hotfix.cs")], check=True)
     (out / "PhantomGladiator.exe.config").write_text(EXE_CONFIG, encoding="utf-8")
     (out / "licenses").mkdir()
     for lic in wv.glob("LICENSE*"):

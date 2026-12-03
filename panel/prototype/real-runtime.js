@@ -190,6 +190,16 @@ const RealRuntime = (() => {
   // ---------- Native host ----------
   let rpcSeq = 0;
   const rpcWaiting = new Map(), progress = new Map();
+  let hotfixInfoReady = false, earlyHotfix = null, hotfixEvents = 0;
+  function acceptHotfix(state, notify) {
+    if (s.channel === "nexus" || state?.supported !== true) return;
+    const old = s.hotfix;
+    if (old && state.revision < old.revision) return;
+    s.hotfix = state;
+    if (notify) emit({ type: "hotfix", applied: !!old && state.status === "applied" && state.revision > old.revision });
+    if (notify && s.gamePath && state.fullSync === "applied" && old?.fullSync !== "applied")
+      setup.components().then(() => emit({type:"host"}), () => {});
+  }
   if (webview) {
     webview.addEventListener("message", e => {
       const m = e.data || {};
@@ -199,6 +209,10 @@ const RealRuntime = (() => {
         rpcWaiting.delete(m.reply);
         if (m.ok) w.resolve(m.result);
         else w.reject(Object.assign(fail(m.error?.code || "host", m.error?.message || ""), { tried: m.error?.tried || [] }));
+      } else if (m.event === "hotfix") {
+        hotfixEvents++;
+        if (!hotfixInfoReady) earlyHotfix = m.state;
+        else if (s.hotfix) acceptHotfix(m.state, true);
       } else if (m.event === "overlayClosed") { overlayOpen=false;schedulePoll(0); }
       else if (m.event === "progress") progress.get(m.task)?.(m);
       else if (m.event === "gameRunning" && s.gameRunning !== !!m.running) { s.gameRunning = !!m.running; emit({ type: "state", parts: new Set(["update"]) }); }
@@ -872,6 +886,7 @@ const RealRuntime = (() => {
     return () => progress.delete(task);
   }
 
+  let componentRequest = 0;
   const setup = {
     detectGame: () => host("detectGame"),
     pickFolder: () => host("pickFolder", { lang: document.documentElement.lang }),
@@ -881,9 +896,12 @@ const RealRuntime = (() => {
       return info;
     },
     async components() {
+      const request = ++componentRequest;
       const list = await host("components");
-      s.components = list;
-      s.installed = list.every(c => c.ok);
+      if (request === componentRequest) {
+        s.components = list;
+        s.installed = list.every(c => c.ok);
+      }
       return list;
     },
     async install(onProgress) {
@@ -902,6 +920,14 @@ const RealRuntime = (() => {
   };
 
   const update = {
+    async setHotfix(enabled) {
+      if (!hotfixInfoReady || !s.hotfix?.supported || s.channel === "nexus") throw fail("updatesOff");
+      const events = hotfixEvents;
+      const state = await host("setHotfix", { enabled });
+      if (state?.acknowledged !== true || state.enabled !== enabled) throw fail("hotfixSave");
+      if (hotfixEvents === events || s.hotfix.enabled !== enabled || !s.hotfix.acknowledged) acceptHotfix(state, true);
+      return s.hotfix;
+    },
     check: ({ silent = false } = {}) => host("checkUpdate", { lang: (document.documentElement.lang || "zh").slice(0, 2), silent }),
     selectVersion: version => host("selectVersion", { version, lang: (document.documentElement.lang || "zh").slice(0, 2) }),
     download(lineId, size, onProgress) {
@@ -920,6 +946,10 @@ const RealRuntime = (() => {
     s.expectedBuild = info.modBuild;
     s.gamePath = info.gamePath || "";
     s.gameRunning = !!info.gameRunning;
+    hotfixInfoReady = true;
+    acceptHotfix(info.hotfix, false);
+    if (s.hotfix && earlyHotfix) acceptHotfix(earlyHotfix, false);
+    earlyHotfix = null;
     emit({ type: "host" });
     if (info.gamePath) setup.components().then(() => emit({ type: "host" }), () => {});
   }).catch(() => {});

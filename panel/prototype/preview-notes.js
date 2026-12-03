@@ -1,5 +1,17 @@
 // Cumulative notes after each stable base. Each paragraph part is available from its first beta build.
 window.PG_PREVIEW_NOTES = {
+  "0.40.28": {
+    "title": {"zh":"分身魂换头与可选脚本热更新","en":"Hun clone head swaps and optional script hotfixes"},
+    "added": [
+      [{"since":1,"zh":"助手首次说明脚本热更新时，可选择启用或保持关闭，之后也可在设置里切换。启用后，正式版助手会在网络合适、游戏关闭时自动检查并安装小型脚本修复。应用成功后可查看本次内容。","en":"On first use, choose whether to enable script hotfixes. You can change your choice in Settings. When enabled, the stable assistant checks for and installs small script fixes automatically on a suitable connection while the game is closed. You can read the notes after installation."}],
+      [{"since":1,"zh":"后续完整版本会包含此前已发布的热修脚本，并在正式公告中逐条列出。关闭热更新的玩家也能通过完整版本获得这些修复。","en":"Full releases include the previously published script fixes and list them in the release notes. Players who keep hotfixes off receive the fixes with the full version."}]
+    ],
+    "combat": [],
+    "fixes": [
+      [{"since":1,"zh":"修复分身魂跟随或定格玩家外观时，替换头模可能与原头重叠的问题。分身会核对当前头部和源部件的显示状态；切装、复活后也会检查旧头是否重新显现。","en":"Fixed cases where Hun clones displayed a replacement head over the original in linked or snapshot appearance mode. The clone now checks which head is current and visible, including after an outfit change or revival."}]
+    ],
+    "details": []
+  },
   "0.40.27": {
     "title": {"zh":"神医剧情祭阵与冷荼开场","en":"Xie Qiudong’s ritual and Leng Tu’s opening"},
     "added": [],

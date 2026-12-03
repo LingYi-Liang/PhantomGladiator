@@ -7,6 +7,7 @@ notes.json: {"zh": [...], "en": [...]}; historical language notices may also be 
 import json
 import pathlib
 import re
+import runpy
 import sys
 
 LANGS = ["zh", "en", "ja", "fr", "de", "es"]
@@ -30,6 +31,24 @@ def main():
 
     new = json.loads(pathlib.Path(notes_path).read_text(encoding="utf-8"))
     validate_notes(new)
+    previous = max((v for v in entries if tuple(map(int,v.split("."))) < tuple(map(int,version.split(".")))),
+                   key=lambda v:tuple(map(int,v.split("."))), default=None)
+    hotfix = runpy.run_path(str(pathlib.Path(__file__).with_name("hotfix.py")))
+    if hotfix["include_in_release"](root,previous,version,new):
+        # The package history, release manifest and GitHub release body share the same full notes.
+        notes_file=pathlib.Path(notes_path)
+        notes_file.write_text(json.dumps(new,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        markdown=[]
+        for lang,headings in (("zh",{"新增内容","对战调整","问题修复"}),("en",{"What's new","What’s new","Combat adjustments","Fixes"})):
+            title,*lines=new[lang]
+            markdown.extend(["## "+title,""])
+            for line in lines:
+                if line in headings:
+                    markdown.extend(["","### "+line,""])
+                else:
+                    markdown.append("- "+line)
+            markdown.append("")
+        notes_file.with_name("github-notes.md").write_text("\n".join(markdown),encoding="utf-8")
     entries[version] = {"version": version, "date": date, "notes": {k: new[k] for k in LANGS if k in new}}
 
     def key(v):

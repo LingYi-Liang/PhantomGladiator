@@ -22,7 +22,7 @@ def main():
                         "/main:PhantomGladiator.DiagnosticExportTests", f"/out:{exe}",
                         *[f"/r:{ref}" for ref in helper["REFS"]],
                         *[f"/r:{work / dll}" for dll in helper["WEBVIEW2"]],
-                        *[str(ROOT / "desktop" / file) for file in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs")],
+                        *[str(ROOT / "desktop" / file) for file in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs", "Hotfix.cs")],
                         str(ROOT / "tools/test_diagnostic_export.cs")], check=True)
         reports = work / "reports"
         reports.mkdir()

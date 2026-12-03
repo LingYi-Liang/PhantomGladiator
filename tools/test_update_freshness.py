@@ -91,7 +91,7 @@ def main():
                             "/main:PhantomGladiator.UpdateFreshnessTest", f"/out:{exe}",
                             *[f"/r:{ref}" for ref in helper["REFS"]],
                             *[f"/r:{folder / dll}" for dll in helper["WEBVIEW2"]],
-                            *[str(ROOT / f"desktop/{name}") for name in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs")],
+                            *[str(ROOT / f"desktop/{name}") for name in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs", "Hotfix.cs")],
                             str(ROOT / "tools/test_update_freshness.cs")], check=True)
             result = subprocess.run([str(exe), base], capture_output=True, timeout=60,
                                     env=dict(os.environ, PG_DATA_DIR=str(folder / "data")))

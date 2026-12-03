@@ -60,10 +60,10 @@ def main():
         subprocess.run([str(CSC), "/nologo", "/target:exe", "/platform:x64", "/utf8output", "/codepage:65001",
                         "/main:PhantomGladiator.UpdateInstallTest", f"/out:{exe}", *[f"/r:{r}" for r in REFS],
                         *[f"/r:{wv / dll}" for dll in WEBVIEW2], str(ROOT / "desktop/PhantomGladiator.cs"),
-                        str(ROOT / "desktop/AppUpdate.cs"), str(ROOT / "desktop/ManualBeta.cs"), str(ROOT / "tools/test_update_install.cs")], check=True)
+                        str(ROOT / "desktop/AppUpdate.cs"), str(ROOT / "desktop/ManualBeta.cs"), str(ROOT / "desktop/Hotfix.cs"), str(ROOT / "tools/test_update_install.cs")], check=True)
 
         # A version as a release zip: one top folder holding the exe, its DLLs and app\.
-        def release(version, mod_build=None):
+        def release(version, mod_build=None, scripts=None):
             package = io.BytesIO()
             with zipfile.ZipFile(package, "w") as z:
                 top = f"PhantomGladiator-{version}/"
@@ -73,6 +73,10 @@ def main():
                 z.writestr(top + "app/version.json", version_json(version, base, mod_build))
                 z.writestr(top + "app/python/lib.txt", version)
                 z.writestr(top + "licenses/new.txt", "B")
+                if scripts:
+                    z.writestr(top + "app/hotfix-base.json", json.dumps({name: hashlib.sha256(body).hexdigest() for name, body in scripts.items()}))
+                    for name, body in scripts.items():
+                        z.writestr(top + "app/payload/mod/PhantomGladiator/Scripts/" + name, body)
             package = package.getvalue()
             files[f"/pkg-{version}.zip"] = package
             return {"version": version, "date": "2026-11-02T00:00:00+08:00", "size": len(package),
@@ -339,6 +343,32 @@ def main():
         assert "directory=" + str(installed) in lines, "stable promotion must stay in the beta app's current directory"
         assert (installed / "my-notes.txt").read_text(encoding="utf-8") == "mine"
         print("PASS same-version beta promotes to stable in place, with personal files preserved")
+
+        installed, data = setup("full-with-hotfix-off")
+        game = work / "full-game"
+        live = game / "platform/steam/ue4ss/Mods/PhantomGladiator/Scripts"
+        live.mkdir(parents=True)
+        old_scripts = {"main.lua": b'local BUILD = "v0.40.11"', "old.lua": b"old only", "fixed.lua": b"bug"}
+        next_scripts = {"main.lua": b'local BUILD = "v0.40.12"', "added.lua": b"new only", "fixed.lua": b"archived hotfix"}
+        old_hashes = {n: hashlib.sha256(v).hexdigest() for n, v in old_scripts.items()}
+        (installed / "app/hotfix-base.json").write_text(json.dumps(old_hashes), encoding="utf8")
+        for name, body in old_scripts.items():
+            (live / name).write_bytes(body)
+        (live / "config.lua").write_bytes(b"personal config")
+        (live / "my-extra.lua").write_bytes(b"local extra")
+        publish(release("0.40.12", scripts=next_scripts))
+        report = work / "full-sync-report.txt"
+        result = subprocess.run([str(installed / "PhantomGladiator.exe")], timeout=60,
+            env=dict(os.environ, PG_DATA_DIR=str(data), PG_TEST_REPORT=str(report), PG_TEST_RELEASE_API=base + "/release-info.json",
+                     PG_TEST_HOTFIX_GAME=str(game)))
+        for _ in range(100):
+            if report.exists(): break
+            time.sleep(.1)
+        assert result.returncode == 0 and report.read_text(encoding="utf8").startswith("ok\n")
+        assert all((live / n).read_bytes()==v for n,v in next_scripts.items()) and not (live / "old.lua").exists()
+        assert (live / "config.lua").read_bytes()==b"personal config" and (live / "my-extra.lua").read_bytes()==b"local extra"
+        assert not (installed / "app/hotfix-upgrade.json").exists() and not list(live.parent.glob(".pg-fullsync-*"))
+        print("PASS normal verified full upgrade and restart install archived hotfixes with hotfix consent off, preserving personal files")
 
         installed, data = setup("bad-stable-package")
         (installed / "app/version.json").write_text(version_json("0.40.12", base, "v0.40.12-beta-3"), encoding="utf-8")

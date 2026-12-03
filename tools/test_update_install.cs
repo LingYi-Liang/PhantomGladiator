@@ -66,6 +66,13 @@ namespace PhantomGladiator
                 try { using (var old = Process.GetProcessById(pid)) old.WaitForExit(30000); }
                 catch (ArgumentException) { }
                 UpdateClient.CleanUp();
+                var testGame=Environment.GetEnvironmentVariable("PG_TEST_HOTFIX_GAME");
+                if(!String.IsNullOrEmpty(testGame))
+                {
+                    var upgrade=new Hotfix(Paths.Bundle,BuildInfo.Load().AppVersion);
+                    if(upgrade.UpgradePending)
+                        upgrade.SyncUpgrade(Path.Combine(new GameInfo{Root=testGame}.ModDir,"Scripts"),()=>false);
+                }
                 File.WriteAllText(report, State("ok"));
                 return 0;
             }
@@ -78,7 +85,8 @@ namespace PhantomGladiator
                 var line = Environment.GetEnvironmentVariable("PG_TEST_LINE");
                 client.Download(string.IsNullOrEmpty(line) ? "github" : line, (done, size, speed) => { });
                 client.Verify();
-                client.Install();
+                var testGame=Environment.GetEnvironmentVariable("PG_TEST_HOTFIX_GAME");
+                client.Install(String.IsNullOrEmpty(testGame)?null:new GameInfo{Root=testGame});
                 return 0;
             }
             catch (Exception e)

@@ -101,6 +101,8 @@ namespace PhantomGladiator
     sealed class Settings
     {
         public string GamePath = "";
+        // Both channels share this preferences file; the offline Nexus host only preserves these values.
+        public bool HotfixAcknowledged,HotfixEnabled;
         public Point? OverlayLocation;
         static string File_ { get { return Paths.In("settings.json"); } }
 
@@ -115,6 +117,8 @@ namespace PhantomGladiator
                 if(json.TryGetValue("overlayX",out x) && x is int && json.TryGetValue("overlayY",out y) && y is int)
                     s.OverlayLocation=new Point((int)x,(int)y);
                 if (json.TryGetValue("gamePath", out v) && v is string) s.GamePath = (string)v;
+                s.HotfixAcknowledged=json.TryGetValue("hotfixAcknowledged",out v) && v is bool && (bool)v;
+                s.HotfixEnabled=s.HotfixAcknowledged && json.TryGetValue("hotfixEnabled",out v) && v is bool && (bool)v;
             }
             catch (Exception) { }
             return s;
@@ -125,6 +129,7 @@ namespace PhantomGladiator
             Directory.CreateDirectory(Paths.Data);
             var tmp = File_ + ".tmp";
             var values=new Dictionary<string,object>{{"gamePath",GamePath}};
+            values["hotfixAcknowledged"]=HotfixAcknowledged;values["hotfixEnabled"]=HotfixEnabled;
             if(OverlayLocation.HasValue){values["overlayX"]=OverlayLocation.Value.X;values["overlayY"]=OverlayLocation.Value.Y;}
             File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(values), new UTF8Encoding(false));
             if (File.Exists(File_)) File.Replace(tmp, File_, null); else File.Move(tmp, File_);
@@ -278,16 +283,16 @@ namespace PhantomGladiator
         // elsewhere) must not block installing here. An unreadable process is assumed to be ours.
         public static bool Running(GameInfo g)
         {
-            foreach (var p in Process.GetProcessesByName("PBZ"))
+            var processes=Process.GetProcessesByName("PBZ").Concat(Process.GetProcessesByName("PBZ-Win64-Shipping")).ToArray();
+            try
             {
-                try
-                {
-                    if (g == null || p.MainModule.FileName.StartsWith(g.Root, StringComparison.OrdinalIgnoreCase)) return true;
-                }
-                catch (Exception) { return true; }
-                finally { p.Dispose(); }
+                var root=g==null?null:g.Root.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
+                foreach(var p in processes)
+                    if(root==null || p.MainModule.FileName.StartsWith(root,StringComparison.OrdinalIgnoreCase))return true;
+                return false;
             }
-            return false;
+            catch(Exception){return true;}
+            finally{foreach(var p in processes)p.Dispose();}
         }
     }
 
@@ -943,7 +948,7 @@ namespace PhantomGladiator
         public void Download(string line, Action<long, long, double> progress) { throw Off(); }
         public void Cancel() { }
         public void Verify() { throw Off(); }
-        public void Install() { throw Off(); }
+        public void Install(GameInfo game=null) { throw Off(); }
 #else
         const string FirstSafeSwapVersion = "0.40.10";
         readonly BuildInfo build;
@@ -957,6 +962,7 @@ namespace PhantomGladiator
         string downloaded;
         volatile bool cancel;
         bool switchingToStable;
+        GameInfo migrationGame;
 
         public UpdateClient(BuildInfo b, bool preview = false, string releaseApi = null)
             : this(b, preview, releaseApi, null) { }
@@ -1450,6 +1456,14 @@ namespace PhantomGladiator
                 && (!packaged.TryGetValue("modBuild",out packagedBuild) || (packagedBuild as string)!=(manifest["modBuild"] as string)))
                 throw new HostError("verify","更新包构建标记与正式清单不一致。");
             var installed = Paths.AppDir;
+            if(!preview && Newer(version,build.AppVersion) && build.ModBuild=="v"+build.AppVersion &&
+                packaged.TryGetValue("modBuild",out packagedBuild) && (packagedBuild as string)=="v"+version &&
+                migrationGame!=null && Installer.ModInstalled(migrationGame) && File.Exists(Path.Combine(Paths.Bundle,"hotfix-base.json")))
+            {
+                var prior=new Hotfix(Paths.Bundle,build.AppVersion);
+                if(Installer.InstalledModBuild(migrationGame)==build.ModBuild || prior.UpgradePending)
+                    prior.HandOff(Path.Combine(root,"app"),version,Path.Combine(migrationGame.ModDir,"Scripts"));
+            }
             try
             {
                 if (preview || Newer(FirstSafeSwapVersion, version))
@@ -1466,8 +1480,9 @@ namespace PhantomGladiator
             return installed;
         }
 
-        public void Install()
+        public void Install(GameInfo game=null)
         {
+            migrationGame=game;
             var installed=InstallFiles();
             try
             {
@@ -1624,6 +1639,15 @@ namespace PhantomGladiator
 #if !NEXUS
         bool betaChecking;
         BetaOffer betaOffer;
+        readonly Hotfix hotfix;
+        Hotfix.Manifest appliedHotfix;
+        CancellationTokenSource hotfixRequest;
+        DateTime hotfixDue=DateTime.MinValue;
+        int hotfixFailures;
+        bool hotfixRecovery;
+        bool upgradePending;
+        string fullSync="";
+        string hotfixStatus="idle";
 #endif
         readonly System.Windows.Forms.Timer gameTimer = new System.Windows.Forms.Timer { Interval = 3000 };
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -1661,6 +1685,16 @@ namespace PhantomGladiator
         public MainForm()
         {
             updates = new UpdateClient(build);
+#if !NEXUS
+            hotfix=new Hotfix(Paths.Bundle,build.AppVersion);
+            try
+            {
+                hotfixRecovery=hotfix.Pending;upgradePending=hotfix.UpgradePending;
+                if(upgradePending)fullSync="pending";
+                appliedHotfix=hotfix.State().release;
+            }
+            catch(Exception){hotfixStatus="error";}
+#endif
             Text = "斗蛐蛐 · 影之刃零";
             Name = "PhantomGladiator.MainForm";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
@@ -1681,6 +1715,9 @@ namespace PhantomGladiator
             }
             gameTimer.Tick += (s, e) =>
             {
+#if !NEXUS
+                TickHotfix();
+#endif
                 if (WindowState == FormWindowState.Minimized) return;
                 var running = GameLocator.Running(game);
                 if (running == gameRunning) return;
@@ -1783,7 +1820,7 @@ namespace PhantomGladiator
             try { m = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson); } catch (Exception) { return; }
             var id = m.ContainsKey("id") ? m["id"] : 0;
             var method = m.ContainsKey("method") ? m["method"] as string : "";
-            if ((method=="loadSkin" || method=="pickSkin" || method=="clearSkin" || method=="showOverlay") &&
+            if ((method=="loadSkin" || method=="pickSkin" || method=="clearSkin" || method=="showOverlay" || method=="setHotfix") &&
                 !e.Source.StartsWith("http://127.0.0.1:"+backend.Port+"/",StringComparison.OrdinalIgnoreCase)) return;
             var p = m.ContainsKey("params") ? m["params"] as Dictionary<string, object> : null;
             if (p == null) p = new Dictionary<string, object>();
@@ -1807,7 +1844,7 @@ namespace PhantomGladiator
 
         void BeginUpdateTransfer()
         {
-            if (updateTransfer) throw new HostError("updateBusy","另一个更新操作正在进行。");
+            if (updateTransfer || gameFilesBusy) throw new HostError("updateBusy","另一个更新或模组文件操作正在进行。");
             updateTransfer=true;
         }
 
@@ -1819,7 +1856,8 @@ namespace PhantomGladiator
             var runtime=backend.Runtime;
             backend.Stop();
             Exception failed=null;
-            try { await Task.Run(() => client.Install()); }
+            var selectedGame=game;
+            try { await Task.Run(() => client.Install(selectedGame)); }
             catch (Exception error) { failed=error; }
             if (failed!=null)
             {
@@ -1830,8 +1868,117 @@ namespace PhantomGladiator
             return null;
         }
 
+#if !NEXUS
+        object HotfixState()
+        {
+            return new { supported=true,acknowledged=settings.HotfixAcknowledged,enabled=settings.HotfixEnabled,
+                revision=appliedHotfix!=null?appliedHotfix.revision:0,fullSync=fullSync,
+                status=settings.HotfixAcknowledged && !settings.HotfixEnabled?"disabled":hotfixStatus,
+                notes=appliedHotfix!=null?appliedHotfix.notes:new Dictionary<string,string[]>() };
+        }
+        string InstalledScripts(GameInfo g)
+        {
+            if(g==null)return null;
+            var path=Path.Combine(g.ModDir,"Scripts");
+            if(!Directory.Exists(path))return null;
+            if(Installer.InstalledModBuild(g)!=build.ModBuild)throw new Hotfix.Deferred();
+            return path;
+        }
+        async Task RecoverHotfix()
+        {
+            if(gameFilesBusy || updateTransfer || GameLocator.Running(null))
+                throw new HostError("gameFilesBusy","脚本更新正在等待安全恢复。");
+            gameFilesBusy=true;var g=game;
+            try
+            {
+                await Task.Run(()=>{
+                    string scripts=g==null?null:Path.Combine(g.ModDir,"Scripts");
+                    var original=hotfix.JournalGame();
+                    if(original!=null && Hotfix.DefinitelyMissing(original))scripts=null;
+                    else if(original!=null && !String.Equals(original,scripts,StringComparison.OrdinalIgnoreCase))
+                    {
+                        var old=GameLocator.FromPath(original);
+                        if(old==null || !String.Equals(Path.Combine(old.ModDir,"Scripts"),original,StringComparison.OrdinalIgnoreCase))throw new Hotfix.Deferred();
+                        scripts=Path.Combine(old.ModDir,"Scripts");
+                    }
+                    hotfix.Recover(scripts,()=>GameLocator.Running(null));
+                });
+                hotfixRecovery=false;appliedHotfix=hotfix.State().release;
+            }
+            finally {gameFilesBusy=false;}
+        }
+        async void TickHotfix()
+        {
+            if(shuttingDown || hotfixRequest!=null || gameFilesBusy || updateTransfer || DateTime.UtcNow<hotfixDue ||
+                build.ModBuild!="v"+build.AppVersion || (!upgradePending && !hotfixRecovery && !Hotfix.MayCheck(build.AppVersion,build.ModBuild,settings.HotfixAcknowledged,settings.HotfixEnabled)))return;
+            var cancel=new CancellationTokenSource();hotfixRequest=cancel;var token=cancel.Token;
+            try
+            {
+                if(hotfix.Pending)await RecoverHotfix();
+                if(upgradePending)
+                {
+                    var selected=game;
+                    if(selected==null || GameLocator.Running(null))throw new Hotfix.Deferred();
+                    gameFilesBusy=true;
+                    try { fullSync=await Task.Run(()=>hotfix.SyncUpgrade(Path.Combine(selected.ModDir,"Scripts"),()=>GameLocator.Running(null)))?"applied":""; }
+                    finally {gameFilesBusy=false;}
+                    upgradePending=false;hotfixFailures=0;
+                }
+                if(!Hotfix.MayCheck(build.AppVersion,build.ModBuild,settings.HotfixAcknowledged,settings.HotfixEnabled))return;
+                var g=game;
+                if(GameLocator.Running(null) || g!=null && !String.IsNullOrEmpty(g.Build) && g.Build!=build.VerifiedGameBuild)throw new Hotfix.Deferred();
+                hotfixStatus="checking";
+                var plan=await Task.Run(()=>{
+                    if(!Hotfix.NetworkAllowed())throw new Hotfix.Deferred();
+                    return hotfix.Prepare(token);
+                });
+                token.ThrowIfCancellationRequested();
+                if(shuttingDown || !settings.HotfixEnabled || game!=g || gameFilesBusy || updateTransfer)throw new Hotfix.Deferred();
+                bool changed=false;
+                if(plan!=null)
+                {
+                    gameFilesBusy=true;
+                    try
+                    {
+                        changed=await Task.Run(()=>{
+                            if(!Hotfix.NetworkAllowed())throw new Hotfix.Deferred();
+                            return hotfix.Apply(plan,InstalledScripts(g),()=>GameLocator.Running(null),token,Hotfix.NetworkAllowed);
+                        });
+                    }
+                    finally {gameFilesBusy=false;}
+                    appliedHotfix=hotfix.State().release;
+                }
+                hotfixStatus=changed?"applied":"current";hotfixFailures=0;hotfixDue=DateTime.UtcNow.AddMinutes(30);
+            }
+            catch(Exception ex)
+            {
+                try {hotfixRecovery=hotfix.Pending;} catch(Exception){hotfixRecovery=true;}
+                if(!token.IsCancellationRequested)
+                {
+                    if(upgradePending)fullSync=ex is Hotfix.Deferred?"pending":ex is Hotfix.Changed?"localChanges":"error";
+                    if(ex is Hotfix.Deferred){hotfixStatus="deferred";hotfixDue=DateTime.UtcNow.AddSeconds(15);}
+                    else
+                    {
+                        hotfixStatus=ex is Hotfix.Changed?"localChanges":"error";
+                        hotfixFailures=Math.Min(7,hotfixFailures+1);hotfixDue=DateTime.UtcNow.AddMinutes(Math.Min(60,1<<(hotfixFailures-1)));
+                    }
+                }
+            }
+            finally
+            {
+                hotfixRequest=null;cancel.Dispose();
+                if(!shuttingDown && (!String.IsNullOrEmpty(fullSync) || settings.HotfixAcknowledged && settings.HotfixEnabled))
+                    Post(new Dictionary<string,object>{{"event","hotfix"},{"state",HotfixState()}});
+            }
+        }
+#endif
         async Task<object> Dispatch(string method, Dictionary<string, object> p)
         {
+#if !NEXUS
+            if ((method=="install" || method=="uninstall" || method=="launchGame" || method=="setGamePath" ||
+                 method=="installUpdate" || method=="installBeta") && hotfix.Pending)
+                await RecoverHotfix();
+#endif
             switch (method)
             {
                 case "loadSkin": return DesktopSkin.Load();
@@ -1842,7 +1989,23 @@ namespace PhantomGladiator
                     await StartBackend();
                     return null;
                 case "info":
-                    return new Dictionary<string, object> { { "appVersion", build.AppVersion }, { "modBuild", build.ModBuild }, { "channel", BuildInfo.Channel }, { "gamePath", game != null ? game.Root : "" }, { "gameRunning", gameRunning } };
+                    var info=new Dictionary<string, object> { { "appVersion", build.AppVersion }, { "modBuild", build.ModBuild }, { "channel", BuildInfo.Channel }, { "gamePath", game != null ? game.Root : "" }, { "gameRunning", gameRunning } };
+#if !NEXUS
+                    info["hotfix"]=HotfixState();
+#endif
+                    return info;
+#if !NEXUS
+                case "setHotfix":
+                    object enabled;
+                    if (!p.TryGetValue("enabled",out enabled) || !(enabled is bool)) throw new HostError("hotfixSettings","热修设置无效。");
+                    bool oldEnabled=settings.HotfixEnabled, oldAck=settings.HotfixAcknowledged;
+                    settings.HotfixAcknowledged=true;settings.HotfixEnabled=(bool)enabled;
+                    try { settings.Save(); } catch { settings.HotfixEnabled=oldEnabled;settings.HotfixAcknowledged=oldAck;throw; }
+                    if(hotfixRequest!=null)hotfixRequest.Cancel();
+                    hotfixDue=DateTime.MinValue;hotfixFailures=0;
+                    hotfixStatus=settings.HotfixEnabled?"idle":"disabled";
+                    return HotfixState();
+#endif
                 case "detectGame":
                 {
                     var found = await Task.Run(() => GameLocator.Detect());
@@ -2054,6 +2217,9 @@ namespace PhantomGladiator
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             shuttingDown=true;if(overlay!=null)overlay.Close();
+#if !NEXUS
+            if(hotfixRequest!=null)hotfixRequest.Cancel();
+#endif
             gameTimer.Stop();
             backend.Dispose();
             base.OnFormClosing(e);

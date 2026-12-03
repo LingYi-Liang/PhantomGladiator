@@ -22,7 +22,7 @@ def main():
                         "/main:PhantomGladiator.UiStateTests", f"/out:{exe}",
                         *[f"/r:{ref}" for ref in helper["REFS"]],
                         *[f"/r:{work / dll}" for dll in helper["WEBVIEW2"]],
-                        *[str(ROOT / "desktop" / file) for file in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs")],
+                        *[str(ROOT / "desktop" / file) for file in ("PhantomGladiator.cs", "AppUpdate.cs", "ManualBeta.cs", "Hotfix.cs")],
                         str(ROOT / "tools/test_ui_state.cs")], check=True)
         data = work / "data"
         data.mkdir()
