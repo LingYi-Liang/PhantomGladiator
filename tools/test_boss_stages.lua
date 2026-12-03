@@ -236,7 +236,7 @@ end)
 test('in her own map the markers there are left to her',function()
     local before=#spawned
     mapActors['BP_LengTu_SummonSlot_01_C']={object({objectName='Default__BP_LengTu_SummonSlot_01_C'},'BP_LengTu_SummonSlot_01_C'),
-        object({},'BP_LengTu_SummonSlot_01_C')}
+        object({GetOuter=function()return world end},'BP_LengTu_SummonSlot_01_C')}
     assert(stage:prepare(boss('BP_Monster_LengTu_C'),transform,world).ok)
     assert(#spawned==before+5,'the five others placed')
     assert(all():find('BP_LengTu_SummonSlot_01=地图上已有一个，她会用地图上的',1,true))
@@ -405,7 +405,7 @@ test('not armed: moved before she starts, the old ID only read',function()
 end)
 -- A marker of her own map far from where she is summoned (断魂山: her arena 380 m off) is borrowed and put back.
 local function mapMarker(name,at,yaw)
-    local m=object({},name..'_C')
+    local m=object({GetOuter=function()return world end},name..'_C')
     locations[m]=at
     m.rot={Pitch=0,Yaw=yaw,Roll=0}
     m.RootComponent=object({Mobility=0,SetMobility=function(self,v)self.Mobility=v end},'SceneComponent')
@@ -494,6 +494,57 @@ test('a marker of her own map near where hers would stand is used where it is',f
     assert(s:prepare(boss('BP_Monster_LengTu_C'),transform,world).ok)
     assert(locations[slot].X==837 and slot.rot.Yaw==33,'not moved')
     assert(all():find('BP_LengTu_SummonSlot_01=地图上已有一个（离这里 10 米），她会用地图上的',1,true),all())
+end)
+
+test('Leng Tu discovers and shares her six stage markers within one world only',function()
+    local firstWorld,otherWorld=world,object({},'NextWorld')
+    local slotName='BP_LengTu_SummonSlot_01'
+    local only=arg[1] and arg[1]:match('^%-%-world=(.+)$')
+    assert(not only or only=='foreign-near' or only=='foreign-far' or only=='overlap','unknown world scenario')
+    for _,scenario in ipairs(only and {only} or {'foreign-near','foreign-far','overlap'})do
+        local start=#spawned
+        local whom=scenario=='foreign-far' and 40100 or -163
+        local decoy=mapMarker(slotName,{X=whom,Y=-252,Z=0},33)
+        decoy.GetOuter=function()return otherWorld end
+        local w=firstWorld
+        local lib=object({},'StageStatics')
+        function lib:BeginDeferredActorSpawnFromClass(ctx,cls,t,coll,owner,scale)
+            local a=statics:BeginDeferredActorSpawnFromClass(firstWorld,cls,t,coll,owner,scale)
+            a.GetOuter=function()return ctx end
+            return a
+        end
+        lib.FinishSpawningActor=statics.FinishSpawningActor
+        function lib:GetActorOfClass(ctx,cls)
+            for i=start+1,#spawned do
+                local a=spawned[i].actor
+                if a.cls==cls and not a.destroying and a:GetOuter()==ctx then return a end
+            end
+        end
+        local s=Stages.new({now=function()return now end,world=function()return w end,player=function()return player end,
+            location=function(a)return locations[a] end,isDestroying=function(a)return a.destroying==true end,
+            findClass=function(path)return classFor(path:match('/([%w_]+)%.[%w_]+_C$'))end,statics=function()return lib end,
+            findAll=function(n)return scenario~='overlap' and n==slotName..'_C' and {decoy} or {} end,
+            ground=function()return 0 end,tagCount=function()return 0 end,destroy=function(a)a.destroying=true end,
+            fname=function(v)return {ToString=function()return v end}end})
+        local first=boss('BP_Monster_LengTu_C')
+        assert(s:prepare(first,transform,w).ok)
+        if scenario~='overlap' then
+            print('MEASURE '..scenario..' current-world markers='..(#spawned-start)..' foreign X='..locations[decoy].X)
+            assert(locations[decoy].X==whom and #spawned-start==6 and lib:GetActorOfClass(w,classFor(slotName)))
+        else
+            local sameWorldTwin=boss('BP_Monster_LengTu_C');assert(s:prepare(sameWorldTwin,transform,w).ok and #spawned-start==6)
+            w=otherWorld
+            local second=boss('BP_Monster_LengTu_C');second.GetOuter=function()return otherWorld end
+            assert(s:prepare(second,transform,w).ok)
+            print('MEASURE overlapping worlds: new world markers='..(#spawned-start-6))
+            assert(#spawned-start==12 and lib:GetActorOfClass(w,classFor(slotName)))
+            s:releaseActor(first);assert(not spawned[start+1].actor.destroying)
+            s:releaseActor(sameWorldTwin)
+            for i=start+1,start+6 do assert(spawned[i].actor.destroying) end
+            for i=start+7,start+12 do assert(not spawned[i].actor.destroying) end
+            s:releaseActor(second)
+        end
+    end
 end)
 test('of two in her map, the one her abilities find by class is the one borrowed',function()
     local decoy=mapMarker('BP_LengTu_SummonSlot_01',{X=-30000,Y=0,Z=0},5)

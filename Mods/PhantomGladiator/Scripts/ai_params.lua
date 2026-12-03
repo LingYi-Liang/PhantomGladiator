@@ -48,8 +48,14 @@ local function addr(object)
 end
 local function same(kind,a,b)
     if a==nil or b==nil then return false end
-    if kind=='bool' then return (a==true or a==1)==(b==true or b==1) end
-    return type(a)=='number' and type(b)=='number' and math.abs(a-b)<=math.max(1e-4,math.abs(b)*1e-4)
+    if kind=='bool' then
+        if type(a)~='boolean' and a~=0 and a~=1 then return false end
+        if type(b)~='boolean' and b~=0 and b~=1 then return false end
+        return (a==true or a==1)==(b==true or b==1)
+    end
+    if type(a)~='number' or type(b)~='number' then return false end
+    if kind=='int' or a==0 or b==0 then return a==b end
+    return math.abs(a-b)<=math.abs(b)*1e-7
 end
 local function wire(kind,value)
     if kind=='bool' then return value~=0 end
@@ -74,9 +80,19 @@ function Params.new(options)
     local units,classes,hooks,controllers={},{},{},{}
     local lines,classLines,tensionLines,nextAt,tensionAt=0,0,0,0,0
     local function say(text)log('[AIParams] '..text)end
-    local names={}
+    local names,nameRetry={},{}
     local function fname(name)
-        if names[name]==nil then names[name]=FName(name)end
+        if names[name] then return names[name] end
+        local now=clock()
+        if nameRetry[name] and now<nameRetry[name] then return nil end
+        local made,value=pcall(FName,name)
+        local ok,back=pcall(function()return value:ToString()end)
+        if made and ok and back==name then
+            names[name]=value;nameRetry[name]=nil
+        else
+            if not nameRetry[name] then say('参数名未确认，暂缓写表 '..name..' 读回='..tostring(ok and back or nil)) end
+            nameRetry[name]=now+5
+        end
         return names[name]
     end
     local function lib()
@@ -85,7 +101,8 @@ function Params.new(options)
     end
     local function find(library,controller,name)
         local kind=KIND[name]
-        local ok,value=pcall(function()return library[FIND[kind]](library,controller,fname(name))end)
+        local key=fname(name);if not key then return nil end
+        local ok,value=pcall(function()return library[FIND[kind]](library,controller,key)end)
         if not ok then return nil end
         return U.unwrap(value)
     end
@@ -215,14 +232,13 @@ function Params.new(options)
 
     -- A parameter name that does not survive FName would read back from its own wrong key and look fine, so the names are
     -- checked once; without them only the hook can answer (it compares the game's FName as text).
-    local namesChecked,namesBroken=false,false
+    local namesChecked=false
     local function checkNames()
         if namesChecked then return end
         namesChecked=true
         local sample=Params.fields[1][1]
         local ok,text=pcall(function()return fname(sample):ToString()end)
-        namesBroken=not ok or text~=sample
-        say('参数名读回 写='..sample..' 读='..tostring(text)..' 一致='..tostring(not namesBroken))
+        say('参数名读回 写='..sample..' 读='..tostring(ok and text or nil)..' 一致='..tostring(ok and text==sample))
     end
     local function mapOf(unit,kind)
         return U.struct(U.field(unit.comp,'MergedParameterCollection'),MAP[kind])
@@ -230,7 +246,8 @@ function Params.new(options)
     local function readEntry(unit,name)
         local kind=KIND[name]
         local ok,value=pcall(function()
-            local map,key=mapOf(unit,kind),fname(name)
+            local key=fname(name);if not key then return nil end
+            local map=mapOf(unit,kind)
             local present=map:Contains(key)
             if present==false and type(map.Remove)=='function' then return ABSENT end
             if present~=true then return nil end
@@ -243,8 +260,9 @@ function Params.new(options)
         elseif type(value)=='number' then return value end
     end
     local function writeEntry(unit,name,value)
+        local key=fname(name);if not key then return false,'参数名未确认' end
         return pcall(function()
-            local map,key=mapOf(unit,KIND[name]),fname(name)
+            local map=mapOf(unit,KIND[name])
             if value==ABSENT then map:Remove(key) else map:Add(key,value) end
         end)
     end
@@ -255,7 +273,8 @@ function Params.new(options)
         local kind=KIND[name]
         local wanted=wire(kind,value)
         local called,err=false,'已改用挂钩'
-        if not namesBroken and not (hooks[kind] and hooks[kind].active) then
+        local key=fname(name)
+        if key and not (hooks[kind] and hooks[kind].active) then
             if unit.original[name]==nil then unit.original[name]=readEntry(unit,name) end
             if unit.original[name]~=nil then
                 called,err=writeEntry(unit,name,wanted)
@@ -265,7 +284,7 @@ function Params.new(options)
             called,err=false,'写表没读回，已改用挂钩'
         end
         if not hook(kind,now) then return false,nil,false,'参数挂钩未就绪',false end
-        if namesBroken then return false,nil,false,'等游戏使用原参数名',false end
+        if not key then return false,nil,false,'等游戏使用原参数名',false end
         local back,observed=checkedValue(unit,library,name)
         return same(kind,back,wanted),back,called,err,observed
     end
@@ -292,17 +311,17 @@ function Params.new(options)
     end
     local function apply(unit,library,now)
         local done,bad=0,0
-        unit.audit={};unit.auditIndex=1;unit.repairs={}
+        unit.audit={};unit.auditIndex=1;unit.repairs={};unit.auditAt={}
         for _,field in ipairs(Params.fields)do
             local name=field[1];local value=unit.values[name]
             if value~=nil then
                 local good,back,called,err,observed=write(unit,library,name,value,now)
                 if good then done=done+1 else bad=bad+1 end
-                if not (observed and good) and not namesBroken then unit.audit[#unit.audit+1]=name end
+                if not (observed and good) then unit.audit[#unit.audit+1]=name end
                 if lines<APPLY_LINES then
                     lines=lines+1
                     local original=unit.original[name]
-                    if original==nil and not namesBroken then original=gameValue(library,unit.controller,name) end
+                    if original==nil then original=gameValue(library,unit.controller,name) end
                     say(string.format('%s %s 原值=%s -> 目标=%s 写表=%s%s 读回=%s 结果=%s',unit.name,name,describeEntry(original),tostring(value),tostring(called),
                         called and '' or '('..tostring(err)..')',tostring(back),good and '生效' or '没生效'))
                 end
@@ -324,12 +343,19 @@ function Params.new(options)
                 local slot=unit.auditIndex;local name=fields[slot]
                 remaining=remaining-1
                 local finished=false
-                if not same(KIND[name],find(library,unit.controller,name),wire(KIND[name],unit.values[name])) then
-                    local tries=(unit.repairs[name] or 0)+1;unit.repairs[name]=tries
-                    local good,_,_,_,observed=write(unit,library,name,unit.values[name],now)
-                    self.rewritten=self.rewritten+1
-                    if good then self.applied=self.applied+1 else self.failures=self.failures+1 end
-                    finished=(good and observed) or tries>=RETRIES
+                if now>=(unit.auditAt[name] or 0) then
+                    if same(KIND[name],find(library,unit.controller,name),wire(KIND[name],unit.values[name])) then
+                        unit.repairs[name],unit.auditAt[name]=nil,nil
+                    else
+                        local tries=math.min((unit.repairs[name] or 0)+1,RETRIES+4);unit.repairs[name]=tries
+                        local good,_,_,_,observed=write(unit,library,name,unit.values[name],now)
+                        self.rewritten=self.rewritten+1
+                        if good then self.applied=self.applied+1 else self.failures=self.failures+1 end
+                        finished=good and observed
+                        if not finished and tries>=RETRIES then
+                            unit.auditAt[name]=now+math.min(30,2^(tries-RETRIES+1))
+                        end
+                    end
                 end
                 if finished then
                     table.remove(fields,slot)

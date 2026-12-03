@@ -186,7 +186,7 @@ function Stages.new(options)
     local log=options.log or function()end
     local now=options.now or os.clock
     local self={records={},placed=0,failures=0,borrowed=0}
-    local shared={}   -- Shared stages use the prop name. Fire Meteor uses the caster and prop name.
+    local shared={}   -- Shared markers belong to one world; Fire Meteor's markers belong to one caster.
     local fireCleanup={}
     local find=options.staticFind or function(path)return StaticFindObject(path)end
     local register=options.registerHook or function(...)return RegisterHook(...)end
@@ -370,11 +370,10 @@ function Stages.new(options)
     -- One marker: reused when the mod already placed it. One of her own map's is used where it stands when that is
     -- near (she is in her own arena), and borrowed when it stands far: in 断魂山 her summons came out in her own arena
     -- some 380 m off and the fight there never ended.
-    local function markerKey(stage,prop,ownerKey)
-        return stage.private and (ownerKey..'/'..prop.name) or prop.key or prop.name
+    local function markerKey(stage,prop,ownerKey,worldKey)
+        return stage.private and (ownerKey..'/'..prop.name) or worldKey..'/'..(prop.key or prop.name)
     end
-    local function place(stage,prop,origin,yaw,world,owner)
-        local id=markerKey(stage,prop,U.key(owner))
+    local function place(stage,prop,origin,yaw,world,owner,id)
         local mine=shared[id]
         if mine and not gone(mine.actor) then
             mine.users=mine.users+1
@@ -390,14 +389,15 @@ function Stages.new(options)
         local okAll,list=false,nil
         if not stage.private then okAll,list=pcall(options.findAll,prop.name..'_C') end
         for _,actor in ipairs(okAll and type(list)=='table' and list or {})do
+            if not U.inWorld(actor,world) or gone(actor) then goto nextMapActor end
             local okName,own=pcall(function()return actor:GetFName():ToString()end)
-            if not gone(actor) and not (okName and tostring(own):find('^Default__')) then
+            if okName and type(own)=='string' and not own:find('^Default__') then
                 -- The one her abilities will find: the first of the class.
                 local used=actor
                 if U.valid(cls) and U.valid(lib) and U.valid(world) then
                     local okFound,found=pcall(function()return lib:GetActorOfClass(world,cls)end)
                     found=okFound and U.unwrap(found) or nil
-                    if U.valid(found) and not gone(found) then used=found end
+                    if U.inWorld(found,world) and not gone(found) then used=found end
                 end
                 local at=where(used)
                 local far=at and math.sqrt((at.X-x)^2+(at.Y-y)^2)
@@ -408,6 +408,7 @@ function Stages.new(options)
                 ground=okGround and type(ground)=='number' and ground or nil
                 return borrow(id,prop,used,far,x,y,(ground or origin.Z-GROUND_BELOW)+prop.z,yaw,ground,world,cls,lib)
             end
+            ::nextMapActor::
         end
         local loaded=false
         if not U.valid(cls) and options.loadClass then cls=options.loadClass(path);loaded=U.valid(cls) end
@@ -596,9 +597,10 @@ function Stages.new(options)
             return {ok=true}
         end
         local origin=transform and transform.Translation
-        if not key or not origin or type(origin.X)~='number' then
+        local worldKey=U.key(world)
+        if not key or not worldKey or not origin or type(origin.X)~='number' then
             self.failures=self.failures+1
-            say(stage.label..'：召唤位置不可读，没放场地物件；她的召唤会出在世界原点')
+            say(stage.label..'：当前世界或召唤位置不可读，没放场地物件')
             return {ok=false}
         end
         local yaw=facing(origin)
@@ -606,20 +608,20 @@ function Stages.new(options)
         if not named or type(identity)~='string' then named,identity=pcall(function()return actor:GetFName():ToString()end) end
         identity=named and type(identity)=='string' and identity or nil
         local previous=self.records[key]
-        if previous and (previous.stage~=stage or not identity or previous.identity~=identity) then
+        if previous and (previous.stage~=stage or previous.worldKey~=worldKey or not identity or previous.identity~=identity) then
             self:release(previous,'演员身份已改变');previous=nil
         end
         local leases=previous and previous.leases or {}
         local parts,groups={},{}
         for _,prop in ipairs(stage.props)do
-            local id=markerKey(stage,prop,key)
+            local id=markerKey(stage,prop,key,worldKey)
             local mine=leases[id]
             local text,result
             if mine and shared[id]==mine and not gone(mine.actor) then
                 text,result=prop.name..'=沿用本角色已登记的物件','shared'
             else
                 local before=shared[id];local users=before and before.users or 0
-                text,result=place(stage,prop,origin,yaw,world,actor)
+                text,result=place(stage,prop,origin,yaw,world,actor,id)
                 local acquired=shared[id]
                 if acquired and (acquired~=before or acquired.users>users) then leases[id]=acquired end
             end
@@ -645,12 +647,12 @@ function Stages.new(options)
             record.anchorYaw,record.anchorWorld=yaw,world
         end
         record.actor,record.key,record.name,record.stage=actor,key,name,stage
-        record.identity,record.leases=identity,leases
+        record.identity,record.leases,record.worldKey=identity,leases,worldKey
         self.records[key]=record
         if stage.private then
-            record.worldKey=U.key(world);record.markerClasses={}
+            record.markerClasses={}
             for _,prop in ipairs(stage.props)do
-                local lease=leases[markerKey(stage,prop,key)]
+                local lease=leases[markerKey(stage,prop,key,worldKey)]
                 if not lease or not lease.ready or gone(lease.actor) or U.key(U.field(lease.actor,'Owner'))~=key then
                     self:release(record,'召援点未齐');return {ok=false,required=true}
                 end
@@ -670,7 +672,7 @@ function Stages.new(options)
         local parts={}
         local removedGroup={}
         for _,prop in ipairs(record.stage.props)do
-            local id=markerKey(record.stage,prop,record.key)
+            local id=markerKey(record.stage,prop,record.key,record.worldKey)
             local mine=record.leases and record.leases[id]
             if mine then
                 mine.users=mine.users-1
@@ -795,7 +797,7 @@ function Stages.new(options)
         local origin=where(actor)
         if not point(origin) or (origin.X-record.anchor.X)^2+(origin.Y-record.anchor.Y)^2<CENTER_STEP^2 then return end
         local prop=record.stage.props[1]
-        local mine=record.leases[prop.key or prop.name]
+        local mine=record.leases[markerKey(record.stage,prop,record.key,record.worldKey)]
         if not mine or mine.users~=1 or mine.borrowed then return end
         local marker=mine.actor
         if not U.inWorld(marker,world) or U.key(U.field(marker,'Owner'))~=record.key then return end

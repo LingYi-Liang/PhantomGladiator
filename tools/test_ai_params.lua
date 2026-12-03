@@ -253,15 +253,46 @@ test('drift in a later configured parameter is detected',function()
     h.restore()
 end)
 
-test('a value that drifts back (the game merged again) is written again, a few times at most',function()
+test('continued merges preserve a scoped zero block setting without endless per-tick rewrites',function()
+    local h=harness();local name='减帧时允许格挡'
+    local _,_,controller,store=h.unit('FixtureBoss',true,{[name]=true})
+    local original=FName(name)
+    assert(h.send('R1',name..'\t0\n').ok);h.step()
+    for i=1,120 do store[name]=true;h.step() end
+    -- One last native merge, then let the map settle. Even a max-backoff field is still monitored.
+    store[name]=true
+    for i=1,31 do h.step() end
+    local read=h.library:FindBoolParameter(controller,original)
+    print('MEASURE repeated merges (120 checks): requested=false, effective='..tostring(read)..' repairs='..h.params:status().rewritten)
+    assert(read==false and h.params:status().rewritten>=5 and h.params:status().rewritten<=15,'native read reverted permanently or retried without bound')
+    assert(not h.params:status().hooked,'a successful direct write must not install a global hook just because the game merges again')
+    local other=object('Controller',{store={[name]=true}})
+    assert(h.library:FindBoolParameter(other,original)==true)
+    assert(h.send('R2','').ok);h.step();assert(h.library:FindBoolParameter(controller,original)==true)
+    h.restore()
+end)
+test('a value that drifts back (the game merged again) is written again with bounded attempts',function()
     local h=harness()
     local _,_,_,store=h.unit('BP_Monster_A_C',true,{['近距离进攻概率']=0.4})
     h.send('R1','近距离进攻概率\t1\n');h.step()
     store['近距离进攻概率']=0.4;h.step()
     assert(store['近距离进攻概率']==1 and h.params:status().rewritten==1)
     for _=1,8 do store['近距离进攻概率']=0.4;h.step() end
-    assert(h.params:status().rewritten==5,'gives up after a few')
+    assert(h.params:status().rewritten>=5 and h.params:status().rewritten<9,'repeated merges must back off')
     h.restore()
+end)
+test('each parameter name is checked before writing or accepting a readback',function()
+    local original=FName
+    local field='受击-转格挡概率'
+    FName=function(text)return original(text==field and 'fixture unrelated' or text)end
+    local h=harness();local _,_,controller,store=h.unit('FixtureBoss',true,{[field]=.75,['fixture unrelated']=.25})
+    assert(h.send('R1',field..'\t0\n').ok);h.step()
+    local actual=h.library:FindFloatParameter(controller,original(field))
+    print('MEASURE isolated name mismatch: requested=0 effective='..tostring(actual)..' unrelated='..tostring(store['fixture unrelated']))
+    assert(actual==0 and store['fixture unrelated']==.25,'a different FName accepted the write/read pair')
+    assert(h.send('R2','').ok);h.step()
+    assert(h.library:FindFloatParameter(controller,original(field))==.75)
+    FName=original;h.restore()
 end)
 
 test('when the map write does not take, the Find functions are hooked for these units only',function()
