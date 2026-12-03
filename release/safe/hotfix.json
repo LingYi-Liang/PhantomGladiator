@@ -1,11 +1,46 @@
 {
   "schema": 1,
   "baseVersion": "0.40.29",
-  "revision": 0,
+  "revision": 1,
+  "commit": "4fed95b0f14cab30f78a8e5a7d3e379880801a43",
+  "files": [
+    {
+      "name": "ai_params.lua",
+      "baseSha256": "d1ab509311ba92e3c29675bf292d5337f21eec03993da48d5db5cef1eade4cad",
+      "sha256": "f65c307c4c138fcf99f23de2972b8a6b8bd3572e528e2d70e0272910d488826e",
+      "size": 27116
+    },
+    {
+      "name": "boss_stages.lua",
+      "baseSha256": "5e3af7371865a2ad90dd22a0a075fb70df4e008398eb2905375854be73b8bda0",
+      "sha256": "c68f49f95ce6ce29881716ba60e31949a398faea209b0c8a06bd0c8575e0a7dd",
+      "size": 57430
+    }
+  ],
+  "history": [
+    {
+      "revision": 1,
+      "commit": "4fed95b0f14cab30f78a8e5a7d3e379880801a43",
+      "notes": {
+        "zh": [
+          "冷荼布置召唤点时会核对所属地图。切图后，即使旧场景物件仍在，也会在当前地图准备召唤点，并保留旧地图物件的位置。",
+          "自定义 AI 参数被游戏反复重设时，助手会继续低频复查。参数名与类型读回不符时，会避开错误的字段；清空设置后仍按该角色的原值恢复。"
+        ],
+        "en": [
+          "Leng Tu now checks which world each summon marker belongs to. After a map change she can set up markers in the current world without moving markers left in the old one.",
+          "Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value."
+        ]
+      }
+    }
+  ],
   "notes": {
-    "zh": [],
-    "en": []
-  },
-  "files": [],
-  "history": []
+    "zh": [
+      "冷荼布置召唤点时会核对所属地图。切图后，即使旧场景物件仍在，也会在当前地图准备召唤点，并保留旧地图物件的位置。",
+      "自定义 AI 参数被游戏反复重设时，助手会继续低频复查。参数名与类型读回不符时，会避开错误的字段；清空设置后仍按该角色的原值恢复。"
+    ],
+    "en": [
+      "Leng Tu now checks which world each summon marker belongs to. After a map change she can set up markers in the current world without moving markers left in the old one.",
+      "Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value."
+    ]
+  }
 }
