@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "baseVersion": "0.40.29",
-  "revision": 2,
-  "commit": "11af7c9541aa93cd8b2ef18e6c6ca06b0764652b",
+  "revision": 3,
+  "commit": "e5e990534adf918db982369753308b5f77046893",
   "files": [
     {
       "name": "ai_params.lua",
@@ -21,6 +21,18 @@
       "baseSha256": "92d57055b7311714a23e68c9ea9106cd11acee418f950ad8e5610886335ed572",
       "sha256": "42fb50c59125e8a2056eb5642cb246de32e73e9db279816f12ecab269c3c3a66",
       "size": 19118
+    },
+    {
+      "name": "hun_look.lua",
+      "baseSha256": "9b781850782770850158ed6b95931dc4e703b20fed70bd55068235f6199ecd1e",
+      "sha256": "c84a8b90dc7f94abc761c93a0720b48cdd989971499694af40bc2baee15402ae",
+      "size": 91595
+    },
+    {
+      "name": "hun_outfit_materials.lua",
+      "baseSha256": "60ce8433e85ef6495eb5e174ecb18d1b111b3192c4541d7c6c790ceacd4f7406",
+      "sha256": "bc93a736b71f615cf8a5f23fae94573104a304c764d33348e2fd8c1ee1329308",
+      "size": 16885
     },
     {
       "name": "lion_npc.lua",
@@ -83,6 +95,22 @@
           "When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases."
         ]
       }
+    },
+    {
+      "revision": 3,
+      "commit": "e5e990534adf918db982369753308b5f77046893",
+      "notes": {
+        "zh": [
+          "分身魂跟随或定格玩家外观时，会复制与身体共用姿势的独立皮肤。跟随模式也能接上换装后才加载的部件。使用替换头时，原头已关闭的投影和光追可见性也会保留。",
+          "分身魂会复制以材质分区控制的部位显隐，包括 SoulVerR 的面具、袖子和护臂。跟随模式同步后续切换，定格模式保留召唤时的选择。暂时读不到部位状态时保留当前外观。",
+          "分身跟随玩家换色时，材质短暂读不到又恢复后会继续同步。其他模组已替换的材质会保留。"
+        ],
+        "en": [
+          "Hun clones in linked or snapshot mode now copy separately attached skin meshes that share the body’s pose. Linked clones pick up outfit parts that load later. A replacement head also respects the original head’s shadow and ray tracing visibility settings.",
+          "Hun clones now copy outfit choices controlled by mesh section visibility, including SoulVerR masks, sleeves and gauntlets. Linked clones follow later changes. Snapshot clones keep the choices made at summon time. A brief unreadable state leaves the current appearance in place.",
+          "Linked Hun clones resume following color changes when the same material becomes readable again. Materials replaced by another mod are preserved."
+        ]
+      }
     }
   ],
   "notes": {
@@ -94,7 +122,10 @@
       "普通左殇在没有原生武器阵的场地摆阵时，已摆出的同类武器不再妨碍后续武器生成。保留原地图已有的武器和同图队伍的共享规则。",
       "同一角色来回切换 AI 组件后，清空自定义参数会恢复各组件自己的原值。组件停用期间已由游戏重建的数值会保留。",
       "清空擂台后再开局，留场随从不会让新局沿用上一局的数值基准。自定义属性被游戏拒绝时，一并核对并还原联动的一级数值及受限的当前资源。",
-      "读取首个参赛者的数值基准时，如果游戏中途更换了属性集，助手会放弃这次混合读数，避免把两个阶段的数值套给后续角色。"
+      "读取首个参赛者的数值基准时，如果游戏中途更换了属性集，助手会放弃这次混合读数，避免把两个阶段的数值套给后续角色。",
+      "分身魂跟随或定格玩家外观时，会复制与身体共用姿势的独立皮肤。跟随模式也能接上换装后才加载的部件。使用替换头时，原头已关闭的投影和光追可见性也会保留。",
+      "分身魂会复制以材质分区控制的部位显隐，包括 SoulVerR 的面具、袖子和护臂。跟随模式同步后续切换，定格模式保留召唤时的选择。暂时读不到部位状态时保留当前外观。",
+      "分身跟随玩家换色时，材质短暂读不到又恢复后会继续同步。其他模组已替换的材质会保留。"
     ],
     "en": [
       "Leng Tu now checks which world each summon marker belongs to. After a map change she can set up markers in the current world without moving markers left in the old one.",
@@ -104,7 +135,10 @@
       "When regular Zuo Shang sets up a ground weapon formation, his first weapons no longer block the remaining ones from spawning. Existing native map weapons and same-world sharing are preserved.",
       "After a fighter switches AI components and returns, clearing custom settings restores each component’s own original values. Native values rebuilt while the component was inactive are preserved.",
       "A companion left on the field no longer carries the previous match’s stat baseline into the next arena. When a custom stat is rejected, the mod also checks and restores its derived level-one stats and affected current resources.",
-      "When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases."
+      "When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases.",
+      "Hun clones in linked or snapshot mode now copy separately attached skin meshes that share the body’s pose. Linked clones pick up outfit parts that load later. A replacement head also respects the original head’s shadow and ray tracing visibility settings.",
+      "Hun clones now copy outfit choices controlled by mesh section visibility, including SoulVerR masks, sleeves and gauntlets. Linked clones follow later changes. Snapshot clones keep the choices made at summon time. A brief unreadable state leaves the current appearance in place.",
+      "Linked Hun clones resume following color changes when the same material becomes readable again. Materials replaced by another mod are preserved."
     ]
   }
 }
