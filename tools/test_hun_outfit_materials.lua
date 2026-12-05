@@ -107,6 +107,20 @@ do
     r.dead=false;r.actor.gone=true;h:step(13);assert(h.copies==1)
 end
 do
+    local h=fixture(1);local dest=h.records[1].dest
+    local owned=dest.mat
+    h.src.mat.ScalarParameterValues[1].ParameterValue=.7
+    dest.mat=nil;h:step(1)
+    assert(h.allocations==1 and h.copies==1 and dest.mat==nil)
+    dest.mat=owned;h:step(5)
+    assert(owned.ScalarParameterValues[1].ParameterValue==.7,'linked skin stopped following after one empty slot read')
+    assert(h.allocations==1 and h.copies==2)
+    local external=mid(h.base,dest,.3)
+    dest.mat=nil;h:step(9)
+    dest.mat=external;h.src.mat.ScalarParameterValues[1].ParameterValue=.8;h:step(13)
+    assert(dest.mat==external and h.copies==2,'a replacement material after an empty read belongs to its new owner')
+end
+do
     local h=fixture(1);h:step(0);local dest=h.records[1].dest.mat
     h.src.mat.ScalarParameterValues[1].ParameterValue=.8;h.ignoreCopy=true;h:step(4)
     assert(dest.ScalarParameterValues[1].ParameterValue==.4)

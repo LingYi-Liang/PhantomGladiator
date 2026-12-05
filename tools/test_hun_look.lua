@@ -498,6 +498,7 @@ local function wearer(h,opts)
         comp('ChaosClothComponent','CA_Hun_Hair',opts.hairAsset or asset('ChaosClothAsset','CA_MoTian_Hair'),head)
         for _,name in ipairs({'CA_Hun_UpperCloth','CA_Hun_Skirt','CA_Hun_Cape'})do comp('ChaosClothComponent',name,asset('ChaosClothAsset',name..'_MoTian'),mesh)end
     end
+    w.add=comp
     h.wearer=p
     return w
 end
@@ -804,6 +805,109 @@ test('an unreadable outfit at spawn never borrows a later outfit',function()
     local later=wearer(h,{bodyName='DifferentOutfit'})
     for t=1,35 do h.look:maintainAppearance(h.r,t,{}) end
     assert(reads==1 and h.playerReads==reads and h.mesh.asset==fallback and fallback~=later.CharacterMesh0.SkinnedAsset)
+end)
+test('a separate visible skin following the player driver is captured from its sibling branch',function()
+    for _,case in ipairs({{'player',false},{'snapshot',false},{'player',true},{'snapshot',true}})do
+        local mode,masked=case[1],case[2]
+        local h=fixture({steps=FOLLOW});local w=wearer(h,{replacement=true,declared=true})
+        h.r.loadout={appearance=mode};enableRigFixture(h,w)
+        local root=w.add('SceneComponent','CapsuleRoot',nil);w.actor.RootComponent=root
+        root.AttachChildren={w.CharacterMesh0}
+        local host=w.add('SceneComponent','SkinAttach',nil,root)
+        local skin=object('SkeletalMesh /Fixture/Split.Body',{Skeleton=h.skeleton})
+        local body=w.add('SkeletalMeshComponent','SkinLayer',skin,host,{LeaderPoseComponent=w.CharacterMesh0})
+        if masked then w.CharacterMesh0.bRenderInMainPass=false;w.CharacterMesh0.bRenderInDepthPass=false end
+        body.socket='hatSocket'
+        local extra=object('SkeletalMesh /Fixture/Extra')
+        w.add('SkeletalMeshComponent','Unrelated',extra,host)
+        w.add('SkeletalMeshComponent','HiddenLayer',extra,host,{LeaderPoseComponent=w.CharacterMesh0,bHiddenInGame=true})
+        local foreign=w.add('SkeletalMeshComponent','AnotherPawn',extra,host,{LeaderPoseComponent=w.CharacterMesh0})
+        foreign.owner=object('OtherActor')
+        local function pose(x)return {Translation=vec(x,0,0),Rotation={X=0,Y=0,Z=0,W=1},Scale3D=vec(1,1,1)}end
+        w.CharacterMesh0.K2_GetComponentToWorld=function()return pose(100) end
+        body.K2_GetComponentToWorld=function()return pose(107) end
+        h.assets['/Script/Engine.Default__KismetMathLibrary']=object('Math',{MakeRelativeTransform=function(_,child,driver)
+            return pose(child.Translation.X-driver.Translation.X) end})
+        local create=h.actor.AddComponentByClass
+        function h.actor:AddComponentByClass(...)
+            local c=create(self,...)
+            c.K2_SetRelativeTransform=function(self,t)self.relative=t end
+            c.GetRelativeTransform=function(self)return self.relative end
+            return c
+        end
+        local result=h:apply()
+        if masked then
+            assert(h.r.pendingRig and h.mesh.bVisible,'preserve the combat baseline until the whole pose is confirmed')
+            for now=1,12 do h.look:maintainAppearance(h.r,now,{})end
+            assert(h.r.activeRig and h.r.activeRig.root.bRenderInMainPass==false and h.r.activeRig.root.bRenderInDepthPass==false)
+        end
+        local clone=partOf(h,skin)
+        print('MEASURE separate skin at spawn '..mode..' masked='..tostring(masked)..' visible='..tostring(clone and clone.visible==true or false))
+        assert((result.full or result.snapshot) and clone and clone.visible and clone.LeaderPoseComponent==(masked and h.r.activeRig.root or h.mesh))
+        assert(clone.relative.Translation.X==7 and clone.socket=='None','do not apply the old host socket a second time')
+        assert(not partOf(h,extra) and body.LeaderPoseComponent==w.CharacterMesh0)
+        assert(partOf(h,w.assets.Hun_Head_Mod).bRenderInMainPass==false and partOf(h,w.assets.OutfitFace).visible)
+        assert(h:logged('外观组件读回')==2 and h:logged('部位=SkinLayer 玩家=')==1)
+        h.look:cleanup(h.r,'split test');assert(clone.destroying and not body.destroying)
+    end
+end)
+test('live appearance discovers a late skin nested under an unchanged outfit component',function()
+    local h=fixture({steps=FOLLOW});local w=wearer(h)
+    enableRigFixture(h,w);assert(h:apply().follow);h.look:recheck(h.r)
+    local skin=object('SkeletalMesh /Fixture/Layer.Skin',{Skeleton=h.skeleton})
+    w.add('SkeletalMeshComponent','LayeredSkin',skin,w.meshBand,{LeaderPoseComponent=w.CharacterMesh0})
+    for t=1,16 do h.look:maintainAppearance(h.r,t)end
+    local part=partOf(h,skin)
+    print('MEASURE late nested skin visible='..tostring(part and part.visible==true or false))
+    assert(part and part.visible and h.r.activeRig and part.LeaderPoseComponent==h.r.activeRig.root)
+    assert(part.parent~=w.meshBand and part.parent.asset==w.meshBand.SkinnedAsset)
+    local active,count,reports=h.r.activeRig,#h.parts,h:logged('外观组件读回')
+    for t=17,90 do h.look:maintainAppearance(h.r,t,{})end
+    assert(h.r.activeRig==active and #h.parts==count and h:logged('外观组件读回')==reports)
+end)
+-- SoulVerR's ModActor attaches a visible VerRHead to the masked vanilla head, and a VerRSkirt
+-- to CharacterMesh0. Its widget can hide a material section without replacing its material.
+test('modular outfit keeps hidden native face passes, head/skirt drivers and independently hidden sections',function()
+    local h=fixture({steps=FOLLOW});local w=wearer(h)
+    enableRigFixture(h,w)
+    w.actor.meshhead=w.meshhead
+    w.meshhead.bRenderInMainPass=false;w.meshhead.bRenderInDepthPass=false
+    w.meshhead.CastShadow=false;w.meshhead.bVisibleInRayTracing={Default=false}
+    local model=object('SkeletalMesh /Fixture/Hun_Head_VerR',{Skeleton=h.skeleton})
+    local skirt=object('SkeletalMesh /Fixture/Hun_VerR_SkirtLong',{Skeleton=h.skeleton})
+    w.add('SkeletalMeshComponent','NewFace',model,w.meshhead,{LeaderPoseComponent=w.meshhead,ComponentTags={'VerRHead'}})
+    local hem=w.add('SkeletalMeshComponent','NewSkirt',skirt,w.CharacterMesh0,{LeaderPoseComponent=w.CharacterMesh0,ComponentTags={'VerRSkirt'}})
+    local skin=object('MaterialInstanceConstant /Fixture/Skin')
+    local function slots(c,source)
+        c.shown={true,not source}
+        function c:GetNumMaterials()return 2 end
+        function c:GetMaterial()return skin end
+        function c:IsMaterialSectionShown(slot,lod)assert(lod==0);return self.shown[slot+1] end
+        function c:ShowMaterialSection(slot,index,show,lod)
+            assert(not source and lod==0 and index==-1)
+            self.shown[slot+1]=show
+        end
+    end
+    slots(w.CharacterMesh0,true);slots(h.mesh,false)
+    local create=h.actor.AddComponentByClass
+    function h.actor:AddComponentByClass(...)
+        local c=create(self,...);c.CastShadow=true;c.bVisibleInRayTracing={Default=true}
+        function c:SetCastShadow(on)self.CastShadow=on end
+        function c:SetVisibleInRayTracing(on)self.bVisibleInRayTracing.Default=on end
+        slots(c,false)
+        return c
+    end
+    assert(h:apply().full)
+    local old,face,lower=partOf(h,w.assets.Hun_Head_Mod),partOf(h,model),partOf(h,skirt)
+    assert(face and face.parent==old and face.LeaderPoseComponent==old and lower.LeaderPoseComponent==h.mesh)
+    print('MEASURE modular hidden face: color='..tostring(old.bRenderInMainPass)..' shadow='..tostring(old.CastShadow)..' ray='..tostring(old.bVisibleInRayTracing.Default))
+    assert(old.bRenderInMainPass==false and old.bRenderInDepthPass==false and old.CastShadow==false and old.bVisibleInRayTracing.Default==false)
+    print('MEASURE modular body slot 1 shown='..tostring(h.mesh.shown[2]))
+    assert(h.mesh.shown[1] and h.mesh.shown[2]==false and h.mesh:GetMaterial(1)==skin and w.CharacterMesh0.shown[2]==false)
+    local replacement=object('SkeletalMesh /Fixture/Hun_VerR_SkirtShort',{Skeleton=h.skeleton})
+    hem.SkinnedAsset=replacement
+    for t=1,20 do h.look:maintainAppearance(h.r,t,{})end
+    assert(h.r.activeRig and h.r.activeRig.root.shown[2]==false and partOf(h,replacement).visible)
 end)
 local function activeRigFixture()
     local h=fixture({steps=FOLLOW});local w=wearer(h)

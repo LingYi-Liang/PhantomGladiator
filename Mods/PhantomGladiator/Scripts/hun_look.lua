@@ -253,6 +253,23 @@ function Look.new(o)
             if U.valid(value)then return value end
         end
     end
+    local outfitReports=0
+    local function reportLook(r,label,source,dest)
+        if not source or outfitReports>=36 or (r.outfitReports or 0)>=4 then return end
+        local function view(comp)
+            local ok,n=call(comp,'GetNumMaterials')
+            local _,visible=call(comp,'IsVisible')
+            local slots={}
+            for i=0,(ok and type(n)=='number' and math.min(n,3) or 0)-1 do
+                local _,mat=call(comp,'GetMaterial',i);slots[#slots+1]=short(mat)
+            end
+            local _,path=call(assetOf(comp),'GetFullName')
+            return tostring(path or '?')..' 可见='..tostring(visible)..' 主渲染='..tostring((U.field(comp,'bRenderInMainPass')))
+                ..' 槽数='..tostring(n)..' 前三槽=['..table.concat(slots,'|')..']'
+        end
+        outfitReports=outfitReports+1;r.outfitReports=(r.outfitReports or 0)+1
+        say('外观组件读回 实例='..r.name..' 部位='..label..' 玩家=['..view(source)..'] 分身=['..view(dest)..']')
+    end
     local materialsFollow=require('hun_outfit_materials').new({call=call,asset=assetOf,base=baseMaterial,text=text,fname=fname,say=say,
         phantom=function(material)return short(material):find(PHANTOM,1,true)~=nil end})
     local function copyMaterials(r,comp,source,label)
@@ -265,7 +282,12 @@ function Look.new(o)
     end
     local function disabledPass(comp,field)
         local value=U.field(comp,field)
+        if field=='bVisibleInRayTracing' and type(value)~='boolean' and type(value)~='number' then value=U.struct(value,'Default') end
         return value==false or value==0
+    end
+    local function maskPass(comp,property,setter)
+        if disabledPass(comp,property) then return true end
+        return call(comp,setter,false) and disabledPass(comp,property)
     end
     local function declaredHead(player)
         local comp=U.field(player,HEAD_NAME)
@@ -304,6 +326,36 @@ function Look.new(o)
         if not spec.relative or sameTransform(spec.relative,IDENTITY) then return true end
         return call(comp,'K2_SetRelativeTransform',spec.relative,false,{},true) and sameTransform(relative(comp),spec.relative)
     end
+    -- Some modular bodies are siblings of CharacterMesh0 under the capsule. Only admit
+    -- a separate skeletal component when both its actor and native pose driver match.
+    local function siblingFollowers(player,source,meshClass)
+        local root=U.field(player,'RootComponent')
+        local sourceKey,playerKey=U.key(source),U.key(player)
+        if not root or not sourceKey or not playerKey or U.key(root)==sourceKey then return {} end
+        local list,seen,queue={}, {[sourceKey]=true},{root}
+        local i=1
+        while i<=#queue do
+            if #queue>512 then return nil end
+            local comp=queue[i];i=i+1
+            local key=U.key(comp)
+            if key and not seen[key] then
+                seen[key]=true
+                local _,owner=call(comp,'GetOwner')
+                if U.key(owner)==playerKey and not Look.NOT_OUTFIT[short(comp)] then
+                    local leader=VisualRig.leader(comp)
+                    local _,skeletal=call(comp,'IsA',meshClass)
+                    if skeletal==true and U.key(leader)==sourceKey and not hiddenPart(comp) and assetOf(comp) then
+                        list[#list+1]=comp
+                    else
+                        local children=U.array(U.field(comp,'AttachChildren'))
+                        if not children or #queue+#children>512 then return nil end
+                        for _,child in ipairs(children)do queue[#queue+1]=child end
+                    end
+                end
+            end
+        end
+        return list
+    end
     -- Read only. What the real player wears now, as the same kind of list the default look is: the body mesh, the
     -- head, skeletal parts and cloth parts, each with the asset object, attach parent and socket, how it is posed,
     -- its tags and the component it was read from. Walks the attach tree under the player's CharacterMesh0 and keeps
@@ -313,7 +365,8 @@ function Look.new(o)
         local player=playerOf()
         if not U.valid(player)then return nil,'玩家不可读'end
         local source=U.field(player,'Mesh')
-        if not U.valid(source)or U.key(source)==U.key(mesh)then return nil,'玩家没有可读的 Mesh'end
+        local sourceKey=U.key(source)
+        if not sourceKey or sourceKey==U.key(mesh)then return nil,'玩家没有可读的 Mesh'end
         if hiddenPart(source)then return nil,'玩家身体当前不可见'end
         local body=assetOf(source)
         if not body then return nil,'读不到玩家身体网格'end
@@ -331,11 +384,27 @@ function Look.new(o)
         local declaredKey=U.key(declaredHead(player))
         local namedHead,selectedHead
         local used,left,count={[HEAD_NAME]=false},{},0
-        local queue,seen,i={{comp=source,name='Mesh',kept=source}},{},1
+        local queue,seen,i={{comp=source,name='Mesh',kept=source}},{[sourceKey]=true},1
+        local siblings=siblingFollowers(player,source,meshClass)
+        if not siblings then return nil,'玩家额外挂接分支没有读完' end
+        if disabledPass(source,'bRenderInMainPass') then
+            for _,comp in ipairs(siblings)do
+                if not disabledPass(comp,'bRenderInMainPass') then
+                    outfit.maskedDriver=true;outfit.separateBody=true
+                    outfit.noDepthPass=disabledPass(source,'bRenderInDepthPass')
+                    outfit.noShadow=disabledPass(source,'CastShadow')
+                    outfit.noRay=disabledPass(source,'bVisibleInRayTracing')
+                    break
+                end
+            end
+        end
+        if #siblings>0 then queue[#queue+1]={comp=U.field(player,'RootComponent'),name='Mesh',kept=source,children=siblings} end
         while i<=#queue do
             local node=queue[i];i=i+1
             if #queue>512 then return nil,'玩家身上的挂接太多，没读完'end
-            for _,child in ipairs(U.array(U.field(node.comp,'AttachChildren'))or{})do
+            local children=node.children or U.array(U.field(node.comp,'AttachChildren'))
+            if not children then return nil,'外观挂接名单暂不可读 '..node.name end
+            for _,child in ipairs(children)do
                 local key=U.key(child)
                 local _,owner=call(child,'GetOwner')
                 if key and not seen[key]and U.key(owner)==playerKey then
@@ -370,6 +439,7 @@ function Look.new(o)
                             local tags={}
                             for _,t in ipairs(U.array(U.field(child,'ComponentTags'))or{})do local s=text(t);if s then tags[#tags+1]=s end end
                             local spec={name=unique,object=asset,parent=parentName,source=child,tags=tags,relative=relative(child)}
+                            if node.children then spec.sibling={player=playerKey,driver=source} end
                             local omitted=U.key(node.comp)~=U.key(kept)
                             if omitted then
                                 local _,to=call(kept,'K2_GetComponentToWorld')
@@ -401,6 +471,8 @@ function Look.new(o)
                                 end
                                 spec.noMainPass=disabledPass(child,'bRenderInMainPass')
                                 spec.noDepthPass=disabledPass(child,'bRenderInDepthPass')
+                                spec.noShadow=disabledPass(child,'CastShadow')
+                                spec.noRay=disabledPass(child,'bVisibleInRayTracing')
                                 if key==declaredKey then selectedHead=spec end
                                 if name==HEAD_NAME and parentName=='Mesh' then namedHead=spec end
                                 outfit.parts[#outfit.parts+1]=spec
@@ -581,6 +653,12 @@ function Look.new(o)
     -- One skeletal part: add, attach, asset, CopyPose class (or static mode), tick option, tags; then read back.
     local function meshPart(r,mesh,spec,still,assets)
         local parent=parentOf(r,mesh,spec)
+        if spec.sibling then
+            local _,owner=call(spec.source,'GetOwner')
+            local driver=U.key(spec.sibling.driver)
+            if not driver or U.key(owner)~=spec.sibling.player or U.key(VisualRig.leader(spec.source))~=driver
+                or hiddenPart(spec.source) or U.key(assetOf(spec.source))~=U.key(spec.object) then return false end
+        end
         if not parent then say('部件 '..spec.name..' 实例='..r.name..'；父部件 '..spec.parent..' 不在，不加');return false end
         local asset=spec.object or object(spec.asset)
         if not U.valid(asset)then say('部件 '..spec.name..' 实例='..r.name..'；资源没载入，不加');return false end
@@ -593,8 +671,10 @@ function Look.new(o)
         local part,why=newComponent(r,assets.meshClass,spec,'mesh')
         if not part then say('部件 '..spec.name..' 实例='..r.name..'；'..why);return false end
         local comp=part.comp
-        if spec.noMainPass and (not call(comp,'SetRenderInMainPass',false) or not disabledPass(comp,'bRenderInMainPass')) then return false end
-        if spec.noDepthPass and (not call(comp,'SetRenderInDepthPass',false) or not disabledPass(comp,'bRenderInDepthPass')) then return false end
+        if spec.noMainPass and not maskPass(comp,'bRenderInMainPass','SetRenderInMainPass') then return false end
+        if spec.noDepthPass and not maskPass(comp,'bRenderInDepthPass','SetRenderInDepthPass') then return false end
+        if spec.noShadow and not maskPass(comp,'CastShadow','SetCastShadow') then return false end
+        if spec.noRay and not maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') then return false end
         local socket=spec.socket or'None'
         local attached=call(comp,'K2_AttachToComponent',parent,fname(socket),SNAP,SNAP,SNAP,false)
         local assigned=call(comp,'SetSkeletalMeshAsset',asset)
@@ -647,34 +727,63 @@ function Look.new(o)
             ..((spec==Look.HEAD or spec.head)and(' 头骨距离='..(gap and string.format('%.2fcm',gap)or'不可读')..'（立即读，姿势下一帧才抄）')or'')
             ..' verified='..tostring(verified))
         if verified and spec.source then copyMaterials(r,comp,spec.source,spec.name)end
+        if spec.sibling then reportLook(r,spec.name,spec.source,comp) end
         return verified
     end
     local function signature(source,body,head)
         local b=U.key(body)
         if not b then return end
         local pieces={U.key(source) or '',b,U.key(head) or '',U.key(assetOf(head)) or ''}
+        pieces[#pieces+1]=disabledPass(source,'bRenderInMainPass') and 'no-color' or 'color'
+        pieces[#pieces+1]=disabledPass(source,'bRenderInDepthPass') and 'no-depth' or 'depth'
         local _,owner=call(source,'GetOwner')
-        for _,parent in ipairs({source,head})do
-            -- Material swaps are handled in place. A different slot layout needs fresh bindings.
-            local ok,slots=call(parent,'GetNumMaterials')
-            pieces[#pieces+1]=ok and type(slots)=='number' and tostring(slots) or '?'
-            local attached={}
-            for i,child in ipairs(U.array(U.field(parent,'AttachChildren')) or {})do
-                if i>64 then break end
-                local name=short(child)
-                if not Look.NOT_OUTFIT[name] and not hiddenPart(child) then
-                    local _,childOwner=call(child,'GetOwner')
-                    local asset=U.field(child,'SkinnedAsset')
-                    if not U.valid(asset) then asset=U.field(child,'ClothAsset') end
-                    if U.key(owner) and U.key(childOwner)==U.key(owner) and U.key(asset) then
-                        attached[#attached+1]=name..'='..U.key(child)..'/'..U.key(asset)
-                            ..(disabledPass(child,'bRenderInMainPass') and '/no-color' or '')
-                            ..(disabledPass(child,'bRenderInDepthPass') and '/no-depth' or '')
+        local playerKey,sourceKey=U.key(owner),U.key(source)
+        if not playerKey or not sourceKey then return end
+        local ok,slots=call(source,'GetNumMaterials')
+        pieces[#pieces+1]=ok and type(slots)=='number' and tostring(slots) or '?'
+        local attached,seen,queue={},{[sourceKey]=true},{}
+        local function enqueue(parent,children)
+            if not children or #queue+#children>512 then return false end
+            for _,comp in ipairs(children)do queue[#queue+1]={parent=parent,comp=comp} end
+            return true
+        end
+        if not enqueue(sourceKey,U.array(U.field(source,'AttachChildren'))) then return end
+        local meshClass,clothClass=object(Look.PATHS.meshClass),object(Look.PATHS.clothClass)
+        if not U.valid(meshClass) then return end
+        local siblings=siblingFollowers(owner,source,meshClass)
+        if not siblings then return end
+        if not enqueue('sibling',siblings) then return end
+        local i=1
+        while i<=#queue do
+            if #queue>512 then return end
+            local node=queue[i];i=i+1
+            local comp=node.comp;local key=U.key(comp)
+            if key and not seen[key] then
+                seen[key]=true
+                local _,childOwner=call(comp,'GetOwner')
+                local name=short(comp)
+                if U.key(childOwner)==playerKey and not Look.NOT_OUTFIT[name] then
+                    local _,skeletal=call(comp,'IsA',meshClass)
+                    local cloth=false
+                    if skeletal~=true and clothClass then local _,isCloth=call(comp,'IsA',clothClass);cloth=isCloth==true end
+                    local asset=(skeletal==true or cloth==true) and assetOf(comp)
+                    local assetKey=asset and U.key(asset)
+                    if assetKey and not hiddenPart(comp) then
+                        local got,n=call(comp,'GetNumMaterials')
+                        attached[#attached+1]=node.parent..'/'..name..'='..key..'/'..assetKey
+                            ..'/'..(got and type(n)=='number' and tostring(n) or '?')..'/pose='..(U.key(VisualRig.leader(comp)) or '')
+                            ..(disabledPass(comp,'bRenderInMainPass') and '/no-color' or '')
+                            ..(disabledPass(comp,'bRenderInDepthPass') and '/no-depth' or '')
+                            ..(disabledPass(comp,'CastShadow') and '/no-shadow' or '')
+                            ..(disabledPass(comp,'bVisibleInRayTracing') and '/no-ray' or '')
+                    end
+                    if asset or not (U.className(comp) or ''):find('Groom',1,true) then
+                        if not enqueue(key,U.array(U.field(comp,'AttachChildren'))) then return end
                     end
                 end
             end
-            table.sort(attached);pieces[#pieces+1]=table.concat(attached,',')
         end
+        table.sort(attached);pieces[#pieces+1]=table.concat(attached,',')
         return table.concat(pieces,':')
     end
     -- Most outfits finish loading at spawn. A player replacement may install its meshes later, or replace
@@ -759,14 +868,22 @@ function Look.new(o)
             if U.key(parent)~=U.key(driver) or not call(comp,'SetSkeletalMeshAsset',outfit.body) then return end
             local _,asset=call(comp,'GetSkeletalMeshAsset')
             if U.key(asset)~=U.key(outfit.body) then return end
+            if outfit.maskedDriver then
+                if not maskPass(comp,'bRenderInMainPass','SetRenderInMainPass') then return end
+                if outfit.noDepthPass and not maskPass(comp,'bRenderInDepthPass','SetRenderInDepthPass') then return end
+                if outfit.noShadow and not maskPass(comp,'CastShadow','SetCastShadow') then return end
+                if outfit.noRay and not maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') then return end
+            end
             comp.VisibilityBasedAnimTickOption=TICK_ALWAYS
             copyMaterials(group,comp,outfit.bodySource,'外观身体')
+            reportLook(group,'外观身体',outfit.bodySource,comp)
             return comp
         end,
         addMesh=function(group,root,spec,still)return meshPart(group,root,spec,still,group.assets)end,
         addCloth=function(group,root,spec,still)return clothPart(group,root,spec,still,group.assets)end,
     })
     local function restoreMaterials(r,mesh,newAsset)
+        materialsFollow:restoreSections(r,mesh,newAsset)
         local snapshot=r.bodyOverrides
         if not snapshot then return end
         for i,material in pairs(snapshot.written)do
@@ -814,7 +931,7 @@ function Look.new(o)
         end
         local destroyed,all=destroyParts(r)
         say('还原完整外观 实例='..r.name..' 原因='..why..' 销毁部件：'..(destroyed~=''and destroyed or'无')..' 全部确认='..tostring(all))
-        r.full=nil;r.lookKind=nil;r.headName=nil;r.followed=nil
+        r.full=nil;r.lookKind=nil;r.headName=nil;r.followed=nil;r.baseSignature=nil
         return all
     end
     -- A step on one body; the breaker counts bodies in a row on which it failed.
@@ -904,7 +1021,7 @@ function Look.new(o)
             r.expectedGap=outfit.head and headGap(outfit.head.source,outfit.bodySource) or 0
             if not r.snapshotLook then r.baseSignature=signature(outfit.bodySource,outfit.body,outfit.signatureHead) end
         end
-        if outfit.bodySource then copyMaterials(r,mesh,outfit.bodySource,'身体')end
+        if outfit.bodySource then copyMaterials(r,mesh,outfit.bodySource,'身体');reportLook(r,'身体',outfit.bodySource,mesh) end
         local extras={}
         for _,spec in ipairs(outfit.parts)do
             local ok,result=pcall(meshPart,r,mesh,spec,still,assets)
@@ -913,6 +1030,7 @@ function Look.new(o)
             else
                 extras[#extras+1]=spec.name..'=false'
                 local part=findPart(r,spec.name);if part then say('部件销毁 实例='..r.name..' '..destroyPart(part))end
+                if spec.sibling then undoFull(r,mesh,still,'独立姿势部件未确认 '..spec.name);return false end
             end
         end
         say('完整外观（'..outfit.source..'） '..(outfit.head and'头和身体'or'身体（没有单独的头）')..'=true 其余部件：'..table.concat(extras,' '))
@@ -1107,6 +1225,8 @@ function Look.new(o)
                 local read,outfit,why=pcall(readOutfit,r,mesh)
                 if not read then say(LABELS.follow..' 读玩家中断：实例='..r.name..' 原因='..tostring(outfit));outfit,why=nil,'读玩家中断'end
                 if not outfit then say(LABELS.follow..' 实例='..r.name..'；'..tostring(why)..'，改用默认外观')
+                elseif outfit.maskedDriver then
+                    if key then staged=rig:stage(r,mesh,outfit,key) end
                 else
                     local ok,outcome=pcall(fullStep,r,mesh,still,before,outfit)
                     if not ok then
@@ -1144,7 +1264,8 @@ function Look.new(o)
         if not patched then say('受击碰撞 中断：实例='..r.name..' 原因='..tostring(why))end
         if steps.anim then result.anim=run('anim',r,function()return animStep(r,actor,mesh,still,before)end)end
         r.lookResult=result
-        if staged then r.appearance={nextCheck=0,snapshotRig=true,candidate='snapshot'}
+        if staged and snapshot then r.appearance={nextCheck=0,snapshotRig=true,candidate='snapshot'}
+        elseif staged then r.appearance={nextCheck=0,candidate=r.pendingRig.signature}
         elseif follow then r.appearance={nextCheck=0}
         elseif (snapshot or source=='default_outfit') and (r.pendingRig or (r.full and (r.headName or #r.parts>0))) then
             r.appearance={nextCheck=0,fixed=true}
@@ -1278,6 +1399,7 @@ function Look.new(o)
             w.nextCheck=now+.75
             if rig:commit(r,mesh) then
                 if w.snapshotRig then r.lookResult.snapshot=true end
+                if not w.snapshotRig then r.lookResult.follow=true;r.lookResult.full=true end
                 w.failures,w.retryAt=0,nil
                 w.poseAt=now+4
                 say('已换上整套外观 实例='..r.name..' 本体网格='..short(assetOf(mesh))..' 外观网格='..short(assetOf(r.activeRig.root))..' 骨骼及头部已对齐')

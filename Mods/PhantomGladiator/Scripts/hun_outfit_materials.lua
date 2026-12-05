@@ -58,6 +58,102 @@ function Materials.new(o)
         local _,owner=call(comp,'GetOwner')
         return U.key(owner)
     end
+    local function shown(comp,slot,cache)
+        local got,value=call(comp,'IsMaterialSectionShown',slot,0)
+        if got and type(value)=='boolean' then return value end
+        local key=U.key(comp)
+        if not key then return end
+        local lod=cache[key]
+        if not lod then
+            local info=U.field(comp,'LODInfo')
+            local size=U.arraySize(info)
+            lod={}
+            if size==0 then
+                lod.count=0
+            elseif size and size>0 then
+                local ok,first=pcall(arrayAt,info,1)
+                local flags=ok and U.struct(first,'HiddenMaterials') or nil
+                lod.flags,lod.count=flags,U.arraySize(flags)
+            end
+            cache[key]=lod
+        end
+        if not lod.count then return end
+        if slot>=lod.count then return true end
+        local read,hidden=pcall(arrayAt,lod.flags,slot+1)
+        if read and type(hidden)=='boolean' then return not hidden end
+    end
+    local function ownsSection(group,part)
+        local actor=U.key(group.actor)
+        return actor and actor~=part.sourceOwner and ownerKey(part.dest)==actor and ownerKey(part.source)==part.sourceOwner
+            and part.asset and part.asset==part.sourceAsset and U.key(o.asset(part.dest))==part.asset
+            and U.key(o.asset(part.source))==part.asset and (not group.still or group.still())
+    end
+    local function reportSection(group,part,slot,wanted,observed,now)
+        if now then
+            if group.sectionReport and now>=group.sectionReport and now-group.sectionReport<60 then return end
+            group.sectionReport=now
+        else
+            if (group.sectionBirthReports or 0)>=2 then return end
+            group.sectionBirthReports=(group.sectionBirthReports or 0)+1
+        end
+        o.say('同步部位显隐 实例='..group.name..' 部件='..part.label..' LOD=0 槽='..slot
+            ..' 玩家可见='..tostring(wanted)..' 分身可见读回='..tostring(observed))
+    end
+    local function syncSection(group,part,b,cache,now)
+        if b.sectionDetached or not part.asset or part.asset~=part.sourceAsset then return end
+        local current=shown(part.dest,b.slot,cache)
+        if current==nil then return end
+        if b.pendingSection~=nil then
+            if current==b.pendingSection then b.sectionLast=current end
+            b.pendingSection=nil
+        end
+        if b.sectionLast~=nil and current~=b.sectionLast then
+            b.sectionDetached=true
+            return
+        end
+        local wanted=shown(part.source,b.slot,cache)
+        if wanted==nil then return end
+        b.sectionLast=current
+        if current==wanted or not ownsSection(group,part) then return end
+        -- We read the resolved material ID. A real section index can map back to a
+        -- different material through the mesh's LODMaterialMap.
+        local called,result=call(part.dest,'ShowMaterialSection',b.slot,-1,wanted,0)
+        if not called or result==false or not ownsSection(group,part) then return end
+        cache[U.key(part.dest)]=nil
+        local observed=shown(part.dest,b.slot,cache)
+        reportSection(group,part,b.slot,wanted,observed,now)
+        if observed~=nil and observed~=wanted then return end
+        if b.sectionBefore==nil then b.sectionBefore=current end
+        if observed==nil then b.pendingSection=wanted else b.sectionLast=observed end
+        if part.body then
+            group.bodySections=group.bodySections or {}
+            group.bodySections[b.slot]=b
+        end
+    end
+    function self:restoreSections(group,mesh,newAsset)
+        local entries=group.bodySections
+        if not entries then return end
+        group.bodySections=nil
+        local actor,dest=U.key(group.actor),U.key(mesh)
+        if newAsset or not actor or not dest or ownerKey(mesh)~=actor or (group.still and not group.still()) then return end
+        local cache={}
+        for slot,b in pairs(entries) do
+            local part=b.part
+            if not b.detached and not b.sectionDetached and actor~=part.sourceOwner and dest==U.key(part.dest)
+                and U.key(o.asset(mesh))==part.asset and ownerKey(mesh)==actor and (not group.still or group.still()) then
+                local found,material=call(mesh,'GetMaterial',slot)
+                local current=shown(mesh,slot,cache)
+                if found and U.key(material)==b.installed and current~=nil and current~=b.sectionBefore
+                    and (current==b.sectionLast or current==b.pendingSection) then
+                    call(mesh,'ShowMaterialSection',slot,-1,b.sectionBefore,0)
+                    cache[dest]=nil
+                    if shown(mesh,slot,cache)~=b.sectionBefore then
+                        o.say('还原身体部位显隐未读回 实例='..group.name..' 槽='..slot)
+                    end
+                end
+            end
+        end
+    end
     local function stamp(material,cache)
         local key=U.key(material)
         if not key then return end
@@ -137,18 +233,20 @@ function Materials.new(o)
         local sourceOwner=ownerKey(source)
         if not actorKey or not sourceOwner or sourceOwner==actorKey or ownerKey(dest)~=actorKey then return end
         local part={dest=dest,source=source,asset=U.key(o.asset(dest)),sourceAsset=U.key(o.asset(source)),
-            sourceOwner=sourceOwner,body=label=='身体'}
+            sourceOwner=sourceOwner,body=label=='身体',label=label}
         local entries
         if not group.snapshotLook then
             entries=group.materialSlots or {}
             group.materialSlots=entries
         end
         local wrote,failed=0,0
+        local sectionCache={}
         for i=0,count-1 do
             local read,theirs=call(source,'GetMaterial',i)
             local found,mine=call(dest,'GetMaterial',i)
             local b={part=part,slot=i,installed=U.key(mine)}
             if found and entries then entries[#entries+1]=b end
+            if found and read then syncSection(group,part,b,sectionCache) end
             local base=read and o.base(theirs)
             if found and base and (U.key(base)~=b.installed or U.key(theirs)~=U.key(base)) and not o.phantom(base) then
                 if wrote+failed==0 then o.say('即将 抄材质 实例='..group.name..' '..label..' SetMaterial（槽 '..i..' 起，玩家只读）') end
@@ -157,7 +255,7 @@ function Materials.new(o)
         end
         if wrote+failed>0 then o.say('抄材质 读回 实例='..group.name..' '..label..' 写入='..wrote..' 没读回='..failed) end
     end
-    local function refresh(job,now,limit,cache)
+    local function refresh(job,now,limit,cache,sectionCache)
         local r,group=job.r,job.group
         if r.dead or not r.appearance or not r.still or not r.still() or (r.activeRig or r)~=group then return 0 end
         local list=group.materialSlots
@@ -175,10 +273,12 @@ function Materials.new(o)
             end
             if mayWrite and not b.detached then
                 local found,mine=call(part.dest,'GetMaterial',b.slot)
-                if found and U.key(mine)~=b.installed then
-                    -- A third-party system owns this slot now.
+                local currentKey=found and U.key(mine)
+                if currentKey and currentKey~=b.installed then
+                    -- Another material has taken the slot. An unreadable slot alone proves no change of owner.
                     b.detached=true
-                elseif found then
+                elseif found and (currentKey or not b.installed) then
+                    syncSection(group,part,b,sectionCache,now)
                     local read,theirs=call(part.source,'GetMaterial',b.slot)
                     local base=read and o.base(theirs)
                     if base and not o.phantom(base) then
@@ -204,17 +304,17 @@ function Materials.new(o)
         local job={r=r,group=group,player=player}
         if sweep and sweep.materialJobs then
             local jobs=sweep.materialJobs;jobs[#jobs+1]=job
-        else refresh(job,now,SLOT_BUDGET,{}) end
+        else refresh(job,now,SLOT_BUDGET,{},{}) end
     end
     function self:flush(jobs,now)
         if #jobs==0 then return end
         -- Oldest first so a large simultaneous batch cannot starve the last clone.
         if #jobs>1 then table.sort(jobs,function(a,b)return (a.group.materialCheck or -math.huge)<(b.group.materialCheck or -math.huge) end) end
-        local left,cache=SLOT_BUDGET,{}
+        local left,cache,sectionCache=SLOT_BUDGET,{},{}
         for i,job in ipairs(jobs) do
             if left>0 then
                 local share=math.max(1,math.floor(left/(#jobs-i+1)))
-                left=left-refresh(job,now,share,cache)
+                left=left-refresh(job,now,share,cache,sectionCache)
             elseif job.r.appearance then
                 job.r.appearance.nextCheck=math.min(job.r.appearance.nextCheck,now+.5)
             end
