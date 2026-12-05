@@ -110,11 +110,16 @@ function Rig.new(o)
             if outfit.head then
                 local head=o.addMesh(group,root,outfit.head,r.still)
                 if not head then return false end
-                group.head=o.find(group,outfit.head.name)
-                group.headAsset=outfit.head.object
-                group.gap=o.headGap(outfit.head.source,outfit.bodySource) or 0
             end
             for _,spec in ipairs(outfit.parts)do if not o.addMesh(group,root,spec,r.still) then return false end end
+            local face=outfit.face or outfit.head
+            if face then
+                group.head=o.find(group,face.name)
+                if not group.head then return false end
+                group.headAsset=face.object
+                group.gap=o.headGap(face.source,outfit.bodySource) or 0
+                group.visibleFace=face.requiredFace
+            end
             for _,spec in ipairs(outfit.cloth)do if not o.addCloth(group,root,spec,r.still) then return false end end
             for _,part in ipairs(group.parts)do
                 if not o.owns(part) then return false end
@@ -179,6 +184,10 @@ function Rig.new(o)
         if not matchingBones(group.root,group.driver,true) then return false end
         if not group.head then return true end
         if not o.owns(group.head) then return false end
+        if group.visibleFace then
+            local c=group.head.comp
+            if U.field(c,'bRenderInMainPass')==false or U.field(c,'bHiddenInGame')==true or (not repair and visible(c)~=true) then return false end
+        end
         local _,headAsset=call(group.head.comp,'GetSkeletalMeshAsset')
         if U.key(headAsset)~=U.key(group.headAsset) then return false end
         local gap=o.headGap(group.head.comp,group.root)

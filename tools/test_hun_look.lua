@@ -694,6 +694,135 @@ local function enableRigFixture(h,w)
     return parentBone,socket
 end
 -- Two live NPCs share the same look controller and player, just as they do in the arena.
+-- The Body ModActor's AddVerRSlots parents VerRHead to meshhead, then UpdateVerRHead masks
+-- the old face before showing the replacement. Only count faces actually drawn in the main pass.
+local function faceScenario(mode,fault)
+    local h=fixture({steps=FOLLOW})
+    local w=wearer(h)
+    enableRigFixture(h,w)
+    h.r.loadout={appearance=mode}
+    w.actor.meshhead=w.meshhead
+    local old=w.meshhead
+    old.bRenderInMainPass=false;old.bRenderInDepthPass=false
+    old.CastShadow=false;old.bVisibleInRayTracing={Default=false}
+    if fault=='hidden-parent' then old.bHiddenInGame=true end
+    local model=object('SkeletalMesh /Fixture/Hun_Head_VerR',{Skeleton=h.skeleton})
+    local src=w.add('SkeletalMeshComponent','RuntimeSlot0',model,old,{ComponentTags={'VerRHead'},LeaderPoseComponent=old})
+    if fault=='late' then src.SkinnedAsset=nil end
+    local at={Translation=vec(3,0,-1),Rotation={X=0,Y=0,Z=0,W=1},Scale3D=vec(1,1,1)}
+    if fault=='slot-0' or fault=='named-socket' or fault=='lost-socket' or fault=='reparented' or fault=='no-transform' then
+        src.socket=(fault=='lost-socket' or fault=='named-socket') and 'FaceMount' or '0'
+        function src:GetAttachParent()return fault=='reparented' and w.CharacterMesh0 or old end
+        function src:GetRelativeTransform()if fault~='no-transform' then return at end end
+        function old:DoesSocketExist(name)return name=='FaceMount' end
+        if fault=='slot-0' then
+            local skirt=object('SkeletalMesh /Fixture/Hun_VerR_SkirtZero',{Skeleton=h.skeleton})
+            local lower=w.add('SkeletalMeshComponent','RuntimeSlot1',skirt,w.CharacterMesh0,{ComponentTags={'VerRSkirt'},LeaderPoseComponent=w.CharacterMesh0})
+            lower.socket='0'
+            function lower:GetAttachParent()return w.CharacterMesh0 end
+            function lower:GetRelativeTransform()return at end
+            function w.CharacterMesh0:DoesSocketExist(name)return name~='0' end
+            h.skirt=skirt
+        end
+    end
+    local add=h.actor.AddComponentByClass
+    function h.actor:AddComponentByClass(...)
+        local c=add(self,...)
+        c.CastShadow=true;c.bVisibleInRayTracing={Default=true}
+        function c:SetCastShadow(v)if fault~='aux' then self.CastShadow=v end end
+        function c:SetVisibleInRayTracing(v)if fault~='aux' then self.bVisibleInRayTracing.Default=v end end
+        function c:K2_SetRelativeTransform(value)self.relative=value end
+        function c:GetRelativeTransform()return self.relative end
+        if fault=='named-socket' then
+            local exists=c.DoesSocketExist
+            function c:DoesSocketExist(name)return name=='FaceMount' or exists(self,name) end
+        end
+        local assign=c.SetSkeletalMeshAsset
+        function c:SetSkeletalMeshAsset(asset)
+            if asset==model and fault=='rejected' then return end
+            assign(self,asset)
+            if asset==model and fault=='masked-dest' then self.bRenderInMainPass=false end
+        end
+        return c
+    end
+    function h:faces()
+        local new,original=0,0
+        for _,c in ipairs(self.parts) do
+            if c:IsVisible() and not c.destroying and c.bRenderInMainPass~=false and not c.bHiddenInGame then
+                if c.asset==model then new=new+1
+                elseif c.asset==old.SkinnedAsset or c.asset==self.assets[Look.HEAD.asset] then original=original+1 end
+            end
+        end
+        if self.mesh.bVisible and (self.mesh.asset==self.skin or self.mesh.asset==self.clone) then original=original+1 end
+        return new,original
+    end
+    return h,w,src,model
+end
+for _,mode in ipairs({'player','snapshot'}) do
+    for _,fault in ipairs({'slot-0','named-socket','lost-socket','reparented','no-transform','rejected','masked-dest','aux','hidden-parent','late'}) do
+        test('visible replacement face '..mode..' '..fault,function()
+            local h,w,src,model=faceScenario(mode,fault)
+            local result=h:apply()
+            local new,original=h:faces()
+            print('MEASURE face at birth '..mode..' '..fault..' replacement='..new..' original='..original)
+            local bad=(fault=='rejected' or fault=='late' or fault=='lost-socket' or fault=='reparented' or fault=='no-transform')
+            if bad then
+                assert(new==0 and original==1 and not result.follow and not result.snapshot,'keep a visible fallback for an incomplete head')
+            else
+                assert(new==1 and original==0 and (result.follow or result.snapshot),'the captured replacement must draw in the main pass')
+            end
+            if fault=='slot-0' then
+                local face=partOf(h,model)
+                assert(face.socket=='0' and face.relative.Translation.X==3 and face.relative.Translation.Z==-1)
+                assert(face.parent==partOf(h,w.meshhead.SkinnedAsset) and face.LeaderPoseComponent==face.parent)
+                local skirt=partOf(h,h.skirt)
+                assert(skirt and skirt.visible and skirt.socket=='0' and skirt.parent==h.mesh and skirt.LeaderPoseComponent==h.mesh)
+                assert(skirt.relative.Translation.X==3 and skirt.relative.Translation.Z==-1)
+            elseif fault=='named-socket' then
+                assert(partOf(h,model).socket=='FaceMount')
+            end
+            local reads=h.playerReads
+            if fault=='late' then src.SkinnedAsset=model end
+            for t=1,25 do h.look:maintainAppearance(h.r,t,{}) end
+            new,original=h:faces()
+            print('MEASURE face settled '..mode..' '..fault..' replacement='..new..' original='..original)
+            if fault=='late' and mode=='player' then assert(new==1 and original==0)
+            elseif bad then assert(new==0 and original==1)
+            else assert(new==1 and original==0) end
+            if mode=='snapshot' then assert(h.playerReads==reads) end
+            assert(w.meshhead.bRenderInMainPass==false and src.LeaderPoseComponent==w.meshhead)
+        end)
+    end
+end
+test('pending snapshot verifies the visible replacement face before hiding the combat body',function()
+    local h,w,src,model=faceScenario('snapshot','slot-0')
+    w.CharacterMesh0.SkinnedAsset.Skeleton=object('Skeleton /Fixture/CompatibleBody')
+    h:apply()
+    local pending=h.r.pendingRig
+    assert(pending and h.mesh.bVisible)
+    local face=partOf(h,model)
+    assert(face and not face.visible)
+    face.bRenderInMainPass=false
+    local reads=h.playerReads
+    for now=1,18 do h.look:maintainAppearance(h.r,now,{}) end
+    local new,original=h:faces()
+    print('MEASURE rejected pending face replacement='..new..' original='..original)
+    assert(not h.r.activeRig and not h.r.pendingRig and h.mesh.bVisible and new==0 and original==1)
+    assert(h.playerReads==reads and not src.bHiddenInGame and w.meshhead.bRenderInMainPass==false)
+end)
+test('snapshot retires its staged visual body when the actual face disappears',function()
+    local h,w,_,model=faceScenario('snapshot','slot-0')
+    w.CharacterMesh0.SkinnedAsset.Skeleton=object('Skeleton /Fixture/CompatibleBody')
+    h:apply()
+    for now=1,12 do h.look:maintainAppearance(h.r,now,{}) end
+    assert(h.r.activeRig and not h.mesh.bVisible and h:faces()==1)
+    local face=partOf(h,model)
+    face.asset=nil
+    for now=13,36 do h.look:maintainAppearance(h.r,now,{}) end
+    local new,original=h:faces()
+    print('MEASURE lost active face replacement='..new..' original='..original)
+    assert(not h.r.activeRig and h.mesh.bVisible and new==0 and original==1)
+end)
 local function consecutiveOutfits(mode)
     local first,second=fixture({steps=FOLLOW}),fixture({steps=FOLLOW})
     local player=wearer(first)

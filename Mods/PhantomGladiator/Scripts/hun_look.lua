@@ -382,7 +382,7 @@ function Look.new(o)
         if not playerKey then return nil,'玩家身份未读回' end
         local outfit={source='玩家当前',followed=true,body=body,bodySource=source,parts={},cloth={},separateBody=theirKey~=ourKey}
         local declaredKey=U.key(declaredHead(player))
-        local namedHead,selectedHead
+        local namedHead,selectedHead,replacementFace,hasReplacementSlot
         local used,left,count={[HEAD_NAME]=false},{},0
         local queue,seen,i={{comp=source,name='Mesh',kept=source}},{[sourceKey]=true},1
         local siblings=siblingFollowers(player,source,meshClass)
@@ -425,10 +425,19 @@ function Look.new(o)
                         local asset=assetOf(child)
                         local parentName=node.name
                         local kept=node.kept
+                        local nativeHead=name==HEAD_NAME or key==declaredKey
+                        local hidden=hiddenPart(child)
+                        local tags={}
+                        local faceSlot=false
+                        for _,t in ipairs(U.array(U.field(child,'ComponentTags')) or {})do
+                            local tag=text(t)
+                            if tag then tags[#tags+1]=tag end
+                            if tag=='VerRHead' and (short(node.comp)==HEAD_NAME or U.key(node.comp)==declaredKey) then
+                                faceSlot=true;hasReplacementSlot=true
+                            end
+                        end
                         if not asset then left[#left+1]=name..'（空）'
-                        elseif hiddenPart(child) and not (name==HEAD_NAME and declaredKey and declaredKey~=key) then
-                            -- A hidden hat is the outfit's own setting; a hidden head is a temporary state of the player.
-                            if name==HEAD_NAME or key==declaredKey then return nil,'玩家的头当前被隐藏（过场或特殊状态），照抄会没有头'end
+                        elseif hidden and not nativeHead then
                             left[#left+1]=name..'（隐藏）'
                         elseif count>=Look.MAX_FOLLOWED then return nil,'外观超过 '..Look.MAX_FOLLOWED..' 件，无法完整复制'
                         else
@@ -436,8 +445,6 @@ function Look.new(o)
                             local unique=name
                             if used[unique]then unique=name..'#'..count end
                             used[unique]=true
-                            local tags={}
-                            for _,t in ipairs(U.array(U.field(child,'ComponentTags'))or{})do local s=text(t);if s then tags[#tags+1]=s end end
                             local spec={name=unique,object=asset,parent=parentName,source=child,tags=tags,relative=relative(child)}
                             if node.children then spec.sibling={player=playerKey,driver=source} end
                             local omitted=U.key(node.comp)~=U.key(kept)
@@ -469,15 +476,17 @@ function Look.new(o)
                                     if U.key(leader)==U.key(source) then spec.poseParent='Mesh'
                                     elseif U.key(leader)==U.key(node.comp) then spec.poseParent=parentName end
                                 end
-                                spec.noMainPass=disabledPass(child,'bRenderInMainPass')
-                                spec.noDepthPass=disabledPass(child,'bRenderInDepthPass')
-                                spec.noShadow=disabledPass(child,'CastShadow')
-                                spec.noRay=disabledPass(child,'bVisibleInRayTracing')
+                                spec.hiddenHead=hidden and nativeHead
+                                spec.noMainPass=hidden or disabledPass(child,'bRenderInMainPass')
+                                spec.noDepthPass=hidden or disabledPass(child,'bRenderInDepthPass')
+                                spec.noShadow=hidden or disabledPass(child,'CastShadow')
+                                spec.noRay=hidden or disabledPass(child,'bVisibleInRayTracing')
+                                if faceSlot and not spec.noMainPass then replacementFace=spec end
                                 if key==declaredKey then selectedHead=spec end
                                 if name==HEAD_NAME and parentName=='Mesh' then namedHead=spec end
                                 outfit.parts[#outfit.parts+1]=spec
                             end
-                            if omitted then spec.socket=nil end
+                            if omitted then spec.socket=nil elseif spec.socket then spec.sourceParent=kept end
                             parentName,kept=unique,child
                         end
                         queue[#queue+1]={comp=child,name=parentName,kept=kept}
@@ -491,6 +500,17 @@ function Look.new(o)
             namedHead.noMainPass=true;namedHead.noDepthPass=true
         end
         outfit.head=(selectedHead and selectedHead.parent=='Mesh' and selectedHead) or namedHead
+        -- A masked meshhead is a pose driver. SoulVerR installs its face on a separate
+        -- tagged component, which can already exist before SetSkinnedAssetAndUpdate.
+        if outfit.head and outfit.head.noMainPass then
+            outfit.face=(selectedHead and selectedHead~=outfit.head and not selectedHead.noMainPass and selectedHead) or replacementFace
+            if not outfit.face and (hasReplacementSlot or outfit.head.hiddenHead) then
+                return nil,'玩家的头当前被隐藏，替换脸尚未就绪'
+            end
+        elseif outfit.head then
+            outfit.face=selectedHead and not selectedHead.noMainPass and selectedHead or outfit.head
+        end
+        if outfit.face then outfit.face.requiredFace=true end
         local signaturePart=selectedHead or outfit.head
         outfit.signatureHead=signaturePart and signaturePart.source
         if outfit.head then
@@ -665,7 +685,20 @@ function Look.new(o)
         local animClass=spec.animClass or assets.copyPose
         if spec.socket then
             local _,exists=call(parent,'DoesSocketExist',fname(spec.socket))
-            if exists~=true then say('部件 '..spec.name..' 实例='..r.name..'；父网格没有插槽 '..spec.socket..'，不加');return false end
+            if exists~=true then
+                -- An attachment can retain a socket name that is absent from the asset:
+                -- UE uses the component transform. Reproduce only the observed source attachment
+                -- on the same parent mesh; a socket genuinely present on the player stays required.
+                local _,sourceParent=call(spec.source,'GetAttachParent')
+                local _,sourceSocket=call(spec.source,'GetAttachSocketName')
+                local _,sourceExists=call(sourceParent,'DoesSocketExist',fname(spec.socket))
+                local parentAsset=U.key(assetOf(parent))
+                if exists~=false or not spec.relative or not U.key(sourceParent) or U.key(sourceParent)~=U.key(spec.sourceParent)
+                    or not parentAsset or parentAsset~=U.key(assetOf(sourceParent))
+                    or text(sourceSocket)~=spec.socket or sourceExists~=false then
+                    say('部件 '..spec.name..' 实例='..r.name..'；父网格没有插槽 '..spec.socket..'，不加');return false
+                end
+            end
         end
         if not still()then say('部件 '..spec.name..' 实例='..r.name..'；实例已变化，不加');return false end
         local part,why=newComponent(r,assets.meshClass,spec,'mesh')
@@ -673,8 +706,8 @@ function Look.new(o)
         local comp=part.comp
         if spec.noMainPass and not maskPass(comp,'bRenderInMainPass','SetRenderInMainPass') then return false end
         if spec.noDepthPass and not maskPass(comp,'bRenderInDepthPass','SetRenderInDepthPass') then return false end
-        if spec.noShadow and not maskPass(comp,'CastShadow','SetCastShadow') then return false end
-        if spec.noRay and not maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') then return false end
+        if spec.noShadow then maskPass(comp,'CastShadow','SetCastShadow') end
+        if spec.noRay then maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') end
         local socket=spec.socket or'None'
         local attached=call(comp,'K2_AttachToComponent',parent,fname(socket),SNAP,SNAP,SNAP,false)
         local assigned=call(comp,'SetSkeletalMeshAsset',asset)
@@ -700,6 +733,9 @@ function Look.new(o)
         local _,gotSocket=call(comp,'GetAttachSocketName')
         local _,gotAsset=call(comp,'GetSkeletalMeshAsset')
         local _,visible=call(comp,'IsVisible')
+        if spec.requiredFace and disabledPass(comp,'bRenderInMainPass') then
+            call(comp,'SetRenderInMainPass',true)
+        end
         local classText,modeText,animOK
         if poseParent then
             animOK=animated;classText='本体姿势'
@@ -721,6 +757,7 @@ function Look.new(o)
             and socketText==socket and U.key(gotAsset)==U.key(asset)and animOK
             and (not spec.noMainPass or disabledPass(comp,'bRenderInMainPass'))
             and (not spec.noDepthPass or disabledPass(comp,'bRenderInDepthPass'))
+            and (not spec.requiredFace or (visible==true and not truthy(U.field(comp,'bHiddenInGame')) and not disabledPass(comp,'bRenderInMainPass')))
         local gap=(spec==Look.HEAD or spec.head) and not spec.static and headGap(comp,mesh) or nil
         say('部件 读回 实例='..r.name..' '..spec.name..' 挂在='..short(gotParent)..'@'..socketText..'（应为 '..short(parent)..'@'..socket..'） 资源='..short(gotAsset)
             ..' '..(modeText or('动画实例='..tostring(classText)))..' 可见='..tostring(visible)..' 常驻姿势='..tostring(ticked)..' 标签='..tags
@@ -803,7 +840,7 @@ function Look.new(o)
                 if short(child)==HEAD_NAME then head=child;break end
             end
         end
-        if not assetOf(head) then head=nil elseif hiddenPart(head) then return end
+        if not assetOf(head) then head=nil end
         sampleKey=signature(source,assetOf(source),head)
         return sampleKey
     end
@@ -871,8 +908,8 @@ function Look.new(o)
             if outfit.maskedDriver then
                 if not maskPass(comp,'bRenderInMainPass','SetRenderInMainPass') then return end
                 if outfit.noDepthPass and not maskPass(comp,'bRenderInDepthPass','SetRenderInDepthPass') then return end
-                if outfit.noShadow and not maskPass(comp,'CastShadow','SetCastShadow') then return end
-                if outfit.noRay and not maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') then return end
+                if outfit.noShadow then maskPass(comp,'CastShadow','SetCastShadow') end
+                if outfit.noRay then maskPass(comp,'bVisibleInRayTracing','SetVisibleInRayTracing') end
             end
             comp.VisibilityBasedAnimTickOption=TICK_ALWAYS
             copyMaterials(group,comp,outfit.bodySource,'外观身体')
@@ -931,7 +968,7 @@ function Look.new(o)
         end
         local destroyed,all=destroyParts(r)
         say('还原完整外观 实例='..r.name..' 原因='..why..' 销毁部件：'..(destroyed~=''and destroyed or'无')..' 全部确认='..tostring(all))
-        r.full=nil;r.lookKind=nil;r.headName=nil;r.followed=nil;r.baseSignature=nil
+        r.full=nil;r.lookKind=nil;r.headName=nil;r.faceAsset=nil;r.followed=nil;r.baseSignature=nil
         return all
     end
     -- A step on one body; the breaker counts bodies in a row on which it failed.
@@ -1016,9 +1053,11 @@ function Look.new(o)
             ..' verified='..tostring(verified))
         if not verified then undoFull(r,mesh,still,'身体没读回');return false end
         r.full=true;r.lookKind='full';r.appliedMesh=assets.body
-        r.headName=outfit.head and outfit.head.name or nil;r.followed=outfit.followed
+        local face=outfit.face or outfit.head
+        r.headName=face and face.name or nil;r.followed=outfit.followed
+        r.faceAsset=outfit.face and U.key(outfit.face.object) or nil
         if outfit.followed then
-            r.expectedGap=outfit.head and headGap(outfit.head.source,outfit.bodySource) or 0
+            r.expectedGap=face and headGap(face.source,outfit.bodySource) or 0
             if not r.snapshotLook then r.baseSignature=signature(outfit.bodySource,outfit.body,outfit.signatureHead) end
         end
         if outfit.bodySource then copyMaterials(r,mesh,outfit.bodySource,'身体');reportLook(r,'身体',outfit.bodySource,mesh) end
@@ -1030,6 +1069,7 @@ function Look.new(o)
             else
                 extras[#extras+1]=spec.name..'=false'
                 local part=findPart(r,spec.name);if part then say('部件销毁 实例='..r.name..' '..destroyPart(part))end
+                if spec.requiredFace then undoFull(r,mesh,still,'替换脸未确认 '..spec.name);return false end
                 if spec.sibling then undoFull(r,mesh,still,'独立姿势部件未确认 '..spec.name);return false end
             end
         end
@@ -1289,6 +1329,11 @@ function Look.new(o)
     end
     -- A second readback one support cycle later: what the body shows now. A head that does not follow the body by then
     -- undoes the full look (and the body takes Hun_Clone).
+    local function confirmedHead(r,head)
+        if not head or not ownsPart(head) then return false end
+        if not r.faceAsset or r.rigBaseline or r.dead then return true end
+        return U.key(assetOf(head.comp))==r.faceAsset and not hiddenPart(head.comp) and not disabledPass(head.comp,'bRenderInMainPass')
+    end
     function self:recheck(r,persistent)
         if not r.lookResult then return end
         local mesh=U.field(r.actor,'Mesh')
@@ -1312,7 +1357,7 @@ function Look.new(o)
                 cloth[#cloth+1]=part.name..' 模拟='..tostring(sim)..' 暂停='..tostring(sus)
             end
         end
-        local follows=head~=nil and ownsPart(head) and (gap==nil or math.abs(gap-(r.expectedGap or 0))<HEAD_FOLLOW_CM)
+        local follows=confirmedHead(r,head) and (gap==nil or math.abs(gap-(r.expectedGap or 0))<HEAD_FOLLOW_CM)
         say('复读 头部跟随 实例='..r.name..' 头骨距离='..(gap and string.format('%.2fcm',gap)or'不可读')..' 跟随='..tostring(follows)
             ..(#cloth>0 and(' 布料：'..table.concat(cloth,'；'))or''))
         if not follows then
@@ -1333,7 +1378,8 @@ function Look.new(o)
     end
     local function maintainHead(r,mesh,w,occupied,now)
         local head=findPart(r,r.headName)
-        local gap=head and ownsPart(head) and headGap(head.comp,mesh)
+        local present=confirmedHead(r,head)
+        local gap=present and headGap(head.comp,mesh)
         if gap and math.abs(gap-(r.expectedGap or 0))>=HEAD_FOLLOW_CM then
             if occupied() then return end
             w.nextCheck=now+.5;r.headFailures=(r.headFailures or 0)+1
@@ -1342,7 +1388,7 @@ function Look.new(o)
                 local linked=rig:bind(head.comp,mesh)
                 say('头部姿势重新绑定 实例='..r.name..' 头骨距离='..string.format('%.2fcm',gap)..' 读回='..tostring(linked))
             elseif r.headFailures>=3 then self:recheck(r,true) end
-        elseif head and ownsPart(head) then r.headFailures=0
+        elseif present then r.headFailures=0
         elseif not occupied() then self:recheck(r,true) end
     end
     local function retireSnapshot(r,mesh,w)
