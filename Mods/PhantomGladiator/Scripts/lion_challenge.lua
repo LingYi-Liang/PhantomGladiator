@@ -7,6 +7,7 @@ local Wave={
     ON_POLE='CharacterState.AbilityState.LionDancer.OnPole',LAST='CharacterType.HouHouHou.LastOne'
 }
 local PASSIVE='GA_SummonPassive_LionDancer_P2_C'
+local HP_GRACE=1 -- game seconds, four field discovery intervals
 local PASSIVE_NAME='BlueprintGeneratedClass /PBZCombatAsset/ActorData/Mobs/LionDancer_P2/Ability/GA_SummonPassive_LionDancer_P2.GA_SummonPassive_LionDancer_P2_C'
 local function get(object,method,...)
     if not U.valid(object) then return end
@@ -21,9 +22,14 @@ function Wave.new(options)
     local fieldWorld,fieldNext=nil,0
     local clock=options.clock or os.clock
     local findAll=options.findAll or FindAllOf
+    local function health(actor)
+        if U.valid(actor) then
+            local value=options.hp(actor)
+            if type(value)=='number' and value==value and math.abs(value)<math.huge then return value end
+        end
+    end
     local function alive(actor)
-        local hp=U.valid(actor) and options.hp(actor)
-        return type(hp)=='number' and hp>0
+        return (health(actor) or 0)>0
     end
     local function identity(actor)
         if not U.valid(actor) then return end
@@ -41,6 +47,23 @@ function Wave.new(options)
         return U.inWorld(actor,w) and U.inWorld(target,w) and alive(actor) and alive(target)
             and tonumber(get(U.field(actor,'Faction Component'),'GetFactionRelation',target))==2
     end
+    local function gapExpired(proof,now)
+        local since=proof.hpMissingAt
+        return since and (now<since or now-since>HP_GRACE)
+    end
+    -- A ticket already awarded can wait briefly for HP. All other evidence (including
+    -- roster/hostility in the caller) must still identify this actor and this phase.
+    local function missingHealth(proof,actor,boss,w,now)
+        if not proof or type(now)~='number' or now~=now or math.abs(now)==math.huge or not U.inWorld(actor,w) or not U.inWorld(boss,w)
+            or U.key(w)~=U.key(proof.wave.world) or proof.key~=U.key(actor) or U.key(proof.wave.actor)~=U.key(boss)
+            or proof.name~=identity(actor) or proof.wave.name~=identity(boss) or (options.tag(boss,Wave.ON_POLE) or 0)<=0 then return false end
+        if gapExpired(proof,now) then return false end
+        local a,b=health(actor),health(boss)
+        if a and a<=0 or b and b<=0 then return false end
+        if a and b then proof.hpMissingAt=nil;return false,true end
+        proof.hpMissingAt=proof.hpMissingAt or now
+        return true
+    end
     local function syncField(members)
         if not options.companionOpponent or type(findAll)~='function' then return end
         local w=options.world()
@@ -54,25 +77,36 @@ function Wave.new(options)
         if not wk or type(now)~='number' or now~=now or math.abs(now)==math.huge or now<fieldNext then return end
         fieldNext=now+0.25
         local demands,owned={},{}
+        local fresh,cubs,ambiguous,tracks={},{},{},{}
         for _,m in ipairs(members)do
             local key=U.key(m.actor)
             if key then owned[key]=true end
             if key and m.team=='companion' and not m.stand and not m.reserve and not m.aid and allowed(m.actor)
-                and U.inWorld(m.actor,w) and alive(m.actor) then
+                and U.inWorld(m.actor,w) then
                 local target=options.companionOpponent(m.actor)
                 local path=U.npcPath(target)
                 local track=fieldTracks[key]
                 local receipt=fieldReceipts[key]
+                if track and track.head and gapExpired(track.head,now) then track.head=nil end
+                local pending=track and track.head and missingHealth(track.head,m.actor,track.wave.actor,w,now)
+                    and tonumber(get(U.field(m.actor,'Faction Component'),'GetFactionRelation',track.wave.actor))==2
+                    and (not U.valid(target) or U.key(target)==U.key(track.wave.actor) or track.wave.cubs[U.key(target)]~=nil)
                 local kept=track and track.name==identity(m.actor) and (track.head or receipt and now<receipt.expires)
                     and onPole(track.wave.actor,w) and hostile(m.actor,track.wave.actor,w)
-                if path==Wave.BOSS or path==Wave.CUB or (not U.valid(target) and kept) then
+                if pending then
+                    demands[key]={actor=m.actor,kept=track,pending=true}
+                elseif alive(m.actor) and (path==Wave.BOSS or path==Wave.CUB or (not U.valid(target) and kept)) then
                     demands[key]={actor=m.actor,target=target,path=path,kept=kept and track or nil}
                 end
             end
         end
-        if not next(demands) then fieldSources,fieldCubs,fieldTracks,fieldReceipts={},{},{},{};return end
-
-        local fresh,cubs,ambiguous,tracks={},{},{},{}
+        -- The original wave stays consumed even when its wearer relinquishes the head
+        -- or temporarily has no target. Never recycle that decision onto another boss.
+        for key,wave in pairs(fieldSources) do
+            if wave.claimed and not owned[key] and U.inWorld(wave.actor,w) and identity(wave.actor)==wave.name
+                and (options.tag(wave.actor,Wave.ON_POLE) or 0)>0 and (health(wave.actor) or 1)>0 then fresh[key]=wave end
+        end
+        if not next(demands) then fieldSources,fieldCubs,fieldTracks,fieldReceipts=fresh,{},{},{};return end
         local ok,passives=pcall(findAll,PASSIVE)
         -- A known head or active execution can remain valid after the game removes the final summon row.
         for _,d in pairs(demands)do
@@ -119,7 +153,8 @@ function Wave.new(options)
             local kept=d.kept
             local wave=d.path==Wave.BOSS and fresh[targetKey] or d.path==Wave.CUB and cubs[targetKey] or nil
             if not U.valid(d.target) and kept and fresh[U.key(kept.wave.actor)]==kept.wave then wave=kept.wave end
-            if wave and hostile(d.actor,wave.actor,w) then
+            if d.pending and fresh[U.key(kept.wave.actor)]==kept.wave then tracks[key]=kept
+            elseif wave and hostile(d.actor,wave.actor,w) then
                 local prior=fieldTracks[key]
                 if prior and prior.wave==wave and prior.name==identity(d.actor) then
                     tracks[key]=prior
@@ -202,14 +237,17 @@ function Wave.new(options)
         if wk then
             for _,m in ipairs(members)do
                 if m.class_path==Wave.BOSS and not m.reserve and not m.aid and (m.team=='red' or m.team=='blue')
-                    and U.inWorld(m.actor,w) and alive(m.actor) and (options.tag(m.actor,Wave.ON_POLE) or 0)>0 then
+                    and U.inWorld(m.actor,w) and (options.tag(m.actor,Wave.ON_POLE) or 0)>0 then
                     local key=U.key(m.actor)
                     if key then
                         local prior=world==wk and sources[key]
                         local name=identity(m.actor)
                         local wave=prior and prior.team==m.team and U.valid(prior.actor) and prior.name==name and prior
-                            or {actor=m.actor,team=m.team,name=name,bossOnly={[key]=true}}
-                        wave.cubs={};current[key]=wave
+                        local hp=health(m.actor)
+                        if hp and hp>0 or hp==nil and wave and wave.claimed then
+                            wave=wave or {actor=m.actor,team=m.team,name=name,world=w,bossOnly={[key]=true}}
+                            wave.cubs={};wave.unread=not hp;current[key]=wave
+                        end
                     end
                 end
             end
@@ -223,7 +261,7 @@ function Wave.new(options)
                     if key then
                         teams[key]=m
                         local wave=m.class_path==Wave.CUB and sources[U.key(m.summoner)]
-                        if wave and wave.team==m.team and alive(m.actor) then
+                        if wave and not wave.unread and wave.team==m.team and alive(m.actor) then
                             cubs[key]=wave;wave.cubs[key]=true
                             local list=byTeam[m.team] or {};list[key]=true;byTeam[m.team]=list
                         end
@@ -233,8 +271,12 @@ function Wave.new(options)
         end
         for key,proof in pairs(heads)do
             local m=teams[key]
-            if sources[U.key(proof.wave.actor)]~=proof.wave or not m or m.team==proof.wave.team or not alive(m.actor)
-                or not U.valid(proof.actor) or identity(m.actor)~=proof.name then heads[key]=nil end
+            if sources[U.key(proof.wave.actor)]~=proof.wave or not m or m.team==proof.wave.team or not U.inWorld(m.actor,w)
+                or not U.valid(proof.actor) or identity(m.actor)~=proof.name then heads[key]=nil
+            else
+                local pending,verified=missingHealth(proof,m.actor,proof.wave.actor,w,clock())
+                if not pending and not verified then heads[key]=nil end
+            end
         end
     end
     function self:preferred(actor,team,currentKey)
@@ -242,7 +284,10 @@ function Wave.new(options)
         local key=U.key(actor)
         if not teams[key] or teams[key].team~=team or sources[key] or cubs[key] then return end
         local won=heads[key]
-        if won then return won.wave.bossOnly end
+        if won then
+            if not won.hpMissingAt then return won.wave.bossOnly end
+            return
+        end
         local paired=sources[currentKey] or cubs[currentKey]
         if paired and paired.team~=team and next(paired.cubs) then return paired.cubs end
         return byTeam[team=='red' and 'blue' or 'red']
@@ -277,21 +322,21 @@ function Wave.new(options)
         end
         if not wave or wave.claimed or not teams[key] or teams[key].team==wave.team or not alive(actor) or not alive(victim)
             or (options.tag(victim,Wave.LAST) or 0)<=0 then return end
-        return {actor=actor,name=identity(actor),key=key,wave=wave,victim=victim}
+        return {actor=actor,name=identity(actor),key=key,wave=wave,victim=victim,victimName=identity(victim)}
     end
     function self:award(proof,actor,boss,deathReadback)
         local key=U.key(actor)
+        if not proof or not proof.wave then return false end
+        if U.valid(proof.victim) then
+            local hp=health(proof.victim)
+            if identity(proof.victim)~=proof.victimName or not hp or hp>0 then return false end
+        elseif deathReadback~=true then return false end
         if proof and proof.wave and proof.wave.field then
             local track=fieldTrack(actor)
             local now=clock()
             if not track or fieldReceipts[key]~=proof or key~=proof.key or identity(actor)~=proof.name
                 or type(now)~='number' or now~=now or now>=proof.expires or track.wave~=proof.wave or U.key(boss)~=U.key(track.wave.actor)
                 or track.wave.claimed then return false end
-            if U.valid(proof.victim) then
-                if identity(proof.victim)~=proof.victimName then return false end
-                local hp=options.hp(proof.victim)
-                if type(hp)~='number' or not (hp<=0 and hp>-math.huge) then return false end
-            elseif deathReadback~=true then return false end
             fieldReceipts[key]=nil
             track.wave.claimed=true
             track.head=proof
@@ -299,16 +344,34 @@ function Wave.new(options)
         end
         if not proof or not key or key~=proof.key or not U.valid(proof.actor) or identity(actor)~=proof.name
             or sources[U.key(boss)]~=proof.wave or proof.wave.claimed or not teams[key] or teams[key].team==proof.wave.team
-            or not alive(actor) or not alive(boss) or alive(proof.victim) or (options.tag(boss,Wave.ON_POLE) or 0)<=0 then return false end
+            or not alive(actor) or not alive(boss) or (options.tag(boss,Wave.ON_POLE) or 0)<=0 then return false end
         proof.wave.claimed=true
         heads[key]=proof
         return true
     end
     function self:holdsHead(actor,boss)
         local track=fieldTrack(actor)
-        if track and track.head and U.key(boss)==U.key(track.wave.actor) then return true end
+        if track and track.head and not track.head.hpMissingAt and U.key(boss)==U.key(track.wave.actor) then return true end
         local proof=heads[U.key(actor)]
-        return proof~=nil and proof.wave==sources[U.key(boss)]
+        return proof~=nil and proof.wave==sources[U.key(boss)] and not proof.hpMissingAt and alive(actor) and alive(boss)
+    end
+    function self:headReadPending(actor,boss)
+        local key=U.key(actor)
+        local track=key and fieldTracks[key]
+        local proof=track and track.head or heads[key]
+        if track and track.head then
+            if not allowed(actor) or tonumber(get(U.field(actor,'Faction Component'),'GetFactionRelation',boss))~=2 then return false end
+            local target=options.companionOpponent(actor)
+            if U.valid(target) and U.key(target)~=U.key(boss) and not track.wave.cubs[U.key(target)] then return false end
+        elseif not proof or not teams[key] or sources[U.key(boss)]~=proof.wave then return false end
+        return missingHealth(proof,actor,boss,options.world(),clock())==true
+    end
+    function self:retireHead(proof)
+        if not proof then return false end
+        if heads[proof.key]==proof then heads[proof.key]=nil;return true end
+        local track=fieldTracks[proof.key]
+        if track and track.head==proof then track.head=nil;return true end
+        return false
     end
     return self
 end

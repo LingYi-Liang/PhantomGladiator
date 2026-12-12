@@ -280,9 +280,12 @@ def main() -> None:
     scripts.mkdir(parents=True)
     for lua in sorted((ROOT / "Mods/PhantomGladiator/Scripts").glob("*.lua")):
         shutil.copy2(lua, scripts / lua.name)
+    # All channels need an independent list of the modules in a complete installation.
+    script_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(scripts.glob("*.lua"))}
+    if not {"main.lua", "config.lua", "hook_registry.lua"} <= script_hashes.keys():
+        sys.exit("Required mod script missing")
     if not nexus:
-        base_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                       for p in sorted(scripts.glob("*.lua")) if p.name.lower() != "config.lua"}
+        base_hashes = {name: digest for name, digest in script_hashes.items() if name.lower() != "config.lua"}
         (app / "hotfix-base.json").write_text(json.dumps(base_hashes, indent=2) + "\n", encoding="utf-8")
     seed = app / "payload" / "seed"
     seed.mkdir()
@@ -312,6 +315,7 @@ def main() -> None:
     (ui / "index.html").write_text(html, encoding="utf-8", newline="\n")
 
     info = {"appVersion": args.version, "modBuild": mod_build(), "verifiedGameBuild": VERIFIED_GAME_BUILD, "repo": REPO, "manifests": MANIFESTS}
+    info["scriptHashes"] = script_hashes
     if nexus:
         info.update(channel="nexus", manifests=[])
     if args.channel == "github":

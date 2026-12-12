@@ -120,7 +120,15 @@ def main():
             (data / "updates" / "Microsoft.Web.WebView2.Core.dll").write_bytes(b"left by an old update")
             return installed, data
 
-        for case in ("missing", "bad-config", "registration-error", "success"):
+        def script_index(app, scripts):
+            path = app / "version.json"
+            version = json.loads(path.read_text(encoding="utf8"))
+            version["scriptHashes"] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in scripts.glob("*.lua")}
+            path.write_text(json.dumps(version),encoding="utf8")
+            return version["scriptHashes"]
+
+        for case in ("missing", "bad-config", "registration-error", "success", "missing-module",
+                     "bad-module", "lost-staging", "no-index", "incomplete-index", "hotfix"):
             installed, data = setup("components-" + case)
             game = installed / "test-game"
             ue4ss = game / "platform" / "steam" / "ue4ss"
@@ -151,14 +159,47 @@ def main():
             if case != "missing":
                 scripts = payload / "mod" / "PhantomGladiator" / "Scripts"
                 scripts.mkdir(parents=True)
-                (scripts / "main.lua").write_text("new scripts", encoding="utf-8")
+                (scripts / "main.lua").write_text('local BUILD = "v0.40.11"', encoding="utf-8")
                 config = 'Config.Other = "bad"' if case == "bad-config" else 'Config.RuntimePath = "old path"'
                 (scripts / "config.lua").write_text(config + "\n", encoding="utf-8")
+                module = scripts / "hook_registry.lua"
+                module.write_bytes(b"return {}")
+                if case != "no-index":
+                    hashes = script_index(installed / "app",scripts)
+                if case == "incomplete-index":
+                    metadata = installed / "app/version.json"
+                    index = json.loads(metadata.read_text(encoding="utf8"))
+                    del index["scriptHashes"][module.name]
+                    metadata.write_text(json.dumps(index),encoding="utf8")
+                if case == "missing-module":
+                    module.unlink()
+                if case == "bad-module":
+                    module.write_bytes(b"corrupted")
+                if case == "hotfix":
+                    app = installed / "app"
+                    (app / "hotfix-base.json").write_text(json.dumps({n:h for n,h in hashes.items() if n!="config.lua"}))
+                    module.write_bytes(b"return {fixed=true}")
+                    receipt = {"schema":1,"baseVersion":"0.40.11","revision":1,"commit":"d"*40,"files":[
+                        {"name":module.name,"baseSha256":hashes[module.name],
+                         "sha256":hashlib.sha256(module.read_bytes()).hexdigest(),"size":module.stat().st_size}]}
+                    (app/"hotfix-state.json").write_text(json.dumps({"id":"2"*32,"release":receipt}))
+            env=dict(os.environ, PG_DATA_DIR=str(data), PG_TEST_DROP_STAGED="1" if case=="lost-staging" else "0")
             result = subprocess.run([str(installed / "PhantomGladiator.exe"), "--install-components"],
-                                    env=dict(os.environ, PG_DATA_DIR=str(data)), capture_output=True, timeout=30)
-            if case == "success":
+                                    env=env, capture_output=True, timeout=30)
+            if case in ("success", "hotfix"):
                 assert result.returncode == 0, result.stderr
-                assert (live / "main.lua").read_text(encoding="utf-8") == "new scripts"
+                assert (live / "main.lua").read_text(encoding="utf-8") == 'local BUILD = "v0.40.11"'
+                original_config = (live/"config.lua").read_bytes()
+                assert (live/module.name).read_bytes()==module.read_bytes()
+                def mod_state():
+                    return subprocess.check_output([str(installed/"PhantomGladiator.exe"),"--component-state"],env=env,timeout=15).strip()
+                assert mod_state()==b"True"
+                (live/"config.lua").write_text("custom settings",encoding="utf8")
+                assert mod_state()==b"True"
+                (live/module.name).unlink()
+                assert mod_state()==b"False hook_registry.lua"
+                (live/module.name).write_bytes(module.read_bytes())
+                (live/"config.lua").write_bytes(original_config)
                 assert not (live / "obsolete.lua").exists()
                 assert f'Config.RuntimePath = "{runtime.as_posix()}"' in (live / "config.lua").read_text(encoding="utf-8")
                 assert mods_txt.read_text(encoding="utf-8").splitlines() == ["OtherMod : 1", "PhantomGladiator : 1"]
@@ -260,6 +301,8 @@ def main():
                 shipped.mkdir(parents=True)
                 (shipped / "main.lua").write_text('local BUILD = "v0.40.25"', encoding="utf-8")
                 (shipped / "config.lua").write_text('Config.RuntimePath = "unused"\n', encoding="utf-8")
+                (shipped / 'hook_registry.lua').write_bytes(b'return {}')
+                script_index(installed / 'app',shipped)
                 result = call("--install-components")
                 assert result.returncode == 0, result.stderr
                 assert 'v0.40.25' in (live / "main.lua").read_text(encoding="utf-8")

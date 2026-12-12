@@ -18,10 +18,12 @@ function Targets.new(options)
     local clock=options.clock or os.clock
     local log=options.log or function()end
     local self={}
+    -- Adoption can complete after this support tick's snapshot, before a skill reads its target.
+    local isAlly=options.isCompanionKey or function(key)return allies[key] end
     function self:sync(members)
         local current,friendly={},{}
         for _,member in ipairs(members or {})do
-            if member.team=='companion' then
+            if not options.isCompanionKey and member.team=='companion' then
                 local key=U.key(member.actor);if key then friendly[key]=true end
             end
             if member.team=='companion' and not member.stand and not member.reserve then
@@ -69,7 +71,7 @@ function Targets.new(options)
         if not U.valid(faction) then return nil end
         local function hostile(target,field,remember)
             local id=U.key(target)
-            if not id or id==key or id==playerKey or allies[id] then return nil,true end
+            if not id or id==key or id==playerKey or isAlly(id) then return nil,true end
             if not U.inWorld(target,world) then return nil,false end
             local ok,hp=pcall(options.hp,target)
             if not ok or type(hp)~='number' or hp~=hp or math.abs(hp)==math.huge then return nil,false end

@@ -11,10 +11,12 @@ function part(start, end) {
   return app.slice(from, to);
 }
 const previous = {"近距离进攻概率": 0.25, "立回-近距离闪避权重": 0};
-const ui = {aiValues: {...previous}};
+const ui = {aiValues: {...previous}, busy:new Set(), page:'arena'};
+const S = {arenaRosterSession:'first', poolStatus:{scope:'fixture'}};
+const RT = {online:()=>true, aiParams:async()=>({values:{...previous}})};
 let html, sent;
 const context = vm.createContext({
-  window: {}, ui, I18N: i18n, t: (key, args) => i18n.t(key, args), esc: String, icon: () => "",
+  window: {}, ui, S, RT, dlg:null, toast() {}, I18N: i18n, t: (key, args) => i18n.t(key, args), esc: String, icon: () => "",
   openDialog: (_, body) => { html = body; }, closeDialog() {}, renderAi() {},
   async run(action, {payload}) { assert.equal(action, "set_ai_params"); sent = payload.values; return {status: "succeeded"}; },
 });
@@ -29,7 +31,7 @@ async function check() {
   assert.match(swing.label.en, /player/i);
   assert(!swing.tip.en.includes("0 means never"), "a branch weight cannot disable blocking in other branches");
   i18n.set("zh");
-  context.aiDialog();
+  await context.openAi();
   assert.equal(ui.aiDraft["立回-近距离闪避权重"], "0", "opening an old manual save must not change it");
   const dodgeDistanceRow = () => html.split("</label>").find(row => row.includes('data-field="闪避敌人近战攻击的距离"'));
   assert(dodgeDistanceRow().includes("厘米，100 = 1 米</small>"), "an unknown distance range shows only its unit");
@@ -73,6 +75,32 @@ async function check() {
   assert.equal(Object.keys(sent).length, fields.length);
   context.aiDialog();
   assert.equal(ui.aiDraft["玩家开始近战攻击-闪避权重"], "155", "reopen the saved values");
+  const defer=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return {promise,resolve,reject};};
+  S.arenaRosterSession='slow';
+  const delayed=defer();let calls=0;RT.aiParams=()=>{calls++;return delayed.promise;};
+  const first=context.loadAiValues(), clicked=context.openAi();
+  await Promise.resolve();
+  assert.equal(calls,1);assert.notEqual(ui.aiDraftScope, JSON.stringify([true,'slow','fixture']));
+  delayed.resolve({values:{...previous}});await first;await clicked;
+  assert.equal(ui.aiDraft['立回-近距离闪避权重'],'0');
+  ui.aiDraft['近距离进攻概率']='0.8';await context.saveAi();
+  assert.equal(sent['立回-近距离闪避权重'],0);
+  S.arenaRosterSession='unreadable';RT.aiParams=async()=>{throw Error('read failed')};
+  const priorWrite=sent;await context.openAi();await context.saveAi();assert.equal(sent,priorWrite);
+  RT.aiParams=async()=>({values:{...previous}});await context.openAi();
+  assert.equal(ui.aiDraft['近距离进攻概率'],'0.25');
+  S.arenaRosterSession='older';const slow=defer();RT.aiParams=()=>slow.promise;
+  const old=context.openAi();await Promise.resolve();
+  S.arenaRosterSession='newer';RT.aiParams=async()=>({values:{'近距离进攻概率':0.6}});await context.openAi();
+  slow.resolve({values:{'近距离进攻概率':0.1}});await old;
+  assert.equal(ui.aiDraft['近距离进攻概率'],'0.6');
+  context.run=async()=>({status:'failed'});ui.aiDraft['近距离进攻概率']='0.9';await context.saveAi();
+  await context.openAi();assert.equal(ui.aiDraft['近距离进攻概率'],'0.9','failed writes keep the draft');
+  context.run=async()=>({status:'uncertain'});
+  RT.aiParams=async()=>({values:{'近距离进攻概率':0.6,'中距离进攻概率':0.3}});
+  await context.saveAi();
+  assert.equal(ui.aiDraft['近距离进攻概率'],'0.9');
+  assert.equal(ui.aiDraft['中距离进攻概率'],'0.3','a confirmed readback must preserve newer untouched settings before retry');
   console.log("PASS full AI preset, scoped group buttons, manual editing and combined numeric payload");
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

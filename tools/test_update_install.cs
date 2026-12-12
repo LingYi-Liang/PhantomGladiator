@@ -45,12 +45,25 @@ namespace PhantomGladiator
                 catch (HostError e) { Console.Error.WriteLine(e.Code + ": " + e.Message); return 1; }
                 catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length == 1 && args[0] == "--component-state")
+            {
+                var game = new GameInfo { Root = Path.Combine(Paths.AppDir, "test-game") };
+                var row = Installer.Components(game, BuildInfo.Load()).Single(x => (string)x["id"] == "mod");
+                Console.WriteLine(row["ok"] + " " + (row.ContainsKey("missingScript") ? row["missingScript"] : ""));
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--install-components")
             {
                 try
                 {
                     var game = new GameInfo { Root = Path.Combine(Paths.AppDir, "test-game") };
-                    Installer.Install(game, (step, ratio) => { });
+                    Installer.Install(game, (step, ratio) => {
+                        if (step=="mod" && ratio==0.8 && Environment.GetEnvironmentVariable("PG_TEST_DROP_STAGED")=="1")
+                        {
+                            var stage=Directory.GetDirectories(game.ModDir,".pg-install-*").Single();
+                            File.Delete(Path.Combine(stage,"Scripts","hook_registry.lua"));
+                        }
+                    });
                     return 0;
                 }
                 catch (Exception e)

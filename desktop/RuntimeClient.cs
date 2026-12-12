@@ -227,7 +227,7 @@ namespace PhantomGladiator.Desktop
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             try
             {
-                string text = ReadText("status.tsv", 65536, false);
+                string text = ReadText("status.tsv", 256 * 1024, false);
                 if (text == null) { error = "等待游戏写入状态。"; return values; }
                 foreach (string raw in text.Split('\n'))
                 {

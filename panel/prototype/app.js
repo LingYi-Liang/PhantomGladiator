@@ -1537,10 +1537,36 @@
     if (p.unit === "cm" && p.range == null) return t("ai.unit.cmScale");
     return t("ai.unit." + p.unit, { range: p.range });
   }
-  async function loadAiValues() {
-    ui.aiLoaded = true;
-    try { ui.aiValues = (await RT.aiParams()).values || {}; } catch { ui.aiValues = ui.aiValues || {}; }
-    renderAi();
+  let aiRead = null;
+  const aiScope = () => JSON.stringify([RT.online(), S.arenaRosterSession || "", S.poolStatus?.scope || ""]);
+  function loadAiValues(retry = false) {
+    const scope = aiScope();
+    if (!RT.online()) return Promise.resolve(false);
+    if (aiRead?.scope === scope && (aiRead.pending || aiRead.ready || !retry))
+      return aiRead.pending || Promise.resolve(aiRead.ready);
+    const read = {scope, ready:false, error:""};
+    aiRead = read;
+    read.pending = Promise.resolve().then(() => RT.aiParams()).then(reply => {
+      if (aiRead !== read || scope !== aiScope()) return false;
+      const values = reply?.values;
+      if (!values || typeof values !== "object" || Array.isArray(values) || !Object.values(values).every(Number.isFinite))
+        throw new Error(t("ai.readFailed"));
+      ui.aiValues = values;
+      read.ready = true;
+      return true;
+    }).catch(error => {
+      read.error = error.detail || error.message || t("ai.readFailed");
+      return false;
+    }).finally(() => { read.pending = null; if (aiRead === read) renderAi(); });
+    return read.pending;
+  }
+  async function openAi() {
+    const scope = aiScope(), previousDialog = dlg;
+    if (!await loadAiValues(true) || scope !== aiScope() || dlg !== previousDialog || ui.page !== "arena") return;
+    if (ui.aiDraftScope !== scope || !ui.aiKeepDraft) ui.aiDraft = null;
+    ui.aiDraftScope = scope;
+    ui.aiKeepDraft = false;
+    aiDialog();
   }
   function aiDialog() {
     ui.aiDraft = ui.aiDraft || Object.fromEntries(Object.entries(ui.aiValues || {}).map(([k, v]) => [k, String(v)]));
@@ -1563,6 +1589,13 @@
       <div class="dialog-foot"><button class="btn btn-ghost" type="button" data-action="ai-clear">${esc(t("stats.dialog.clear"))}</button><button class="btn btn-ghost" type="button" data-action="dialog-close">${esc(t("common.cancel"))}</button><button class="btn btn-primary" type="button" data-action="ai-save">${esc(t("ai.save"))}</button></div>`);
   }
   async function saveAi() {
+    const scope = aiScope(), editor = dlg;
+    if (ui.busy.has("set_ai_params")) return;
+    if (ui.aiDraftScope !== scope || aiRead?.scope !== scope || !aiRead.ready || !RT.online()) {
+      toast({kind:"warning", title:t("ai.readFailed"), body:t("ai.reopen")});
+      if (ui.aiDraftScope === scope) await loadAiValues(true);
+      return;
+    }
     const values = {}, kinds = new Map((window.PG_AI_PARAMS || []).map(p => [p.name, p]));
     for (const [name, text] of Object.entries(ui.aiDraft || {})) {
       const raw = String(text).trim();
@@ -1574,20 +1607,45 @@
       }
       values[name] = number;
     }
-    closeDialog();
-    const count = Object.keys(values).length;
+    const draft = {...ui.aiDraft}, baseline = {...ui.aiValues}, count = Object.keys(values).length;
     const job = await run("set_ai_params", { payload: { values }, ok: () => ({ title: count ? t("toast.ai.saved", { n: count }) : t("toast.ai.cleared"), body: t("toast.ai.body") }) });
-    if (job?.status === "succeeded") { ui.aiValues = values; ui.aiDraft = null; renderAi(); }
+    if (scope !== aiScope()) return;
+    if (job?.status === "succeeded") {
+      ui.aiValues = values;
+      if (JSON.stringify(draft) === JSON.stringify(ui.aiDraft)) {
+        ui.aiDraft = null;
+        if (dlg === editor) closeDialog();
+      }
+    } else {
+      ui.aiKeepDraft = true;
+      if (job?.status === "uncertain") {
+        aiRead = null;
+        if (await loadAiValues() && ui.aiDraftScope === scope && scope === aiScope() && ui.aiDraft) {
+          // Refresh untouched fields without replacing edits made during the request.
+          for (const key of new Set([...Object.keys(baseline), ...Object.keys(ui.aiValues)])) {
+            if (String(ui.aiDraft[key] ?? "") !== String(baseline[key] ?? "")) continue;
+            if (Object.hasOwn(ui.aiValues, key)) ui.aiDraft[key] = String(ui.aiValues[key]);
+            else delete ui.aiDraft[key];
+          }
+          if (dlg === editor && dlg?.kind === "ai") {
+            for (const input of dlg.wrap.querySelectorAll(".ai-input")) input.value = ui.aiDraft[input.dataset.field] ?? "";
+          }
+        }
+      }
+    }
+    renderAi();
   }
   function renderAi() {
     const el = $("#dock-ai");
     if (!el) return;
-    if (RT.online() && !ui.aiLoaded) loadAiValues();
+    if (!RT.online()) aiRead = null;
+    else if (aiRead?.scope !== aiScope()) loadAiValues();
     const count = Object.keys(ui.aiValues || {}).length, busy = ui.busy.has("set_ai_params");
+    const summary = aiRead?.pending ? t("ai.reading") : aiRead?.error ? t("ai.readFailed") : t(count && aiRead?.ready ? "ai.count" : "ai.count.none", { n: count });
     el.innerHTML = `<div class="dock-head"><h3 id="ai-title">${esc(t("ai.title"))}</h3></div>
-      <p class="muted" style="font-size:12.5px;margin:0 0 8px">${esc(count ? t("ai.count", { n: count }) : t("ai.count.none"))}</p>
+      <p class="muted" style="font-size:12.5px;margin:0 0 8px">${esc(summary)}</p>
       <p class="field-hint">${esc(t("ai.maxPresetHint"))}</p>
-      <button class="btn btn-secondary btn-sm" type="button" data-action="ai-open" ${RT.online() && !busy ? "" : "disabled"}>${icon("sliders", "icon-sm")}${esc(t("ai.edit"))}</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-action="ai-open" ${RT.online() && !busy && !aiRead?.pending ? "" : "disabled"}>${icon("sliders", "icon-sm")}${esc(t(aiRead?.error ? "common.retry" : "ai.edit"))}</button>
       <div class="control-row${S.combo?.on ? " is-on" : ""}" style="margin-top:10px">
         <span class="control-icon">${icon("swap")}</span>
         <div class="control-main"><div class="control-title">${esc(t("ai.combo"))}</div><div class="control-desc">${esc(t("ai.combo.desc"))}</div></div>
@@ -2944,13 +3002,13 @@
   // ---------- Settings page ----------
   function compState(ok) { return ok ? `<span class="state-icon state-ok">${icon("check")}</span>` : `<span class="state-icon state-missing">${icon("alert")}</span>`; }
   // The mod is installed but is not the build this app ships (after an app update).
-  const modOutdated = () => !!S.components?.some(c => c.id === "mod" && !c.ok && c.detail);
+  const modOutdated = () => !!S.components?.some(c => c.id === "mod" && !c.ok && !c.missingScript && c.detail);
   function componentsHTML(showUninstall = false) {
     const removable = showUninstall && RT.setup?.uninstall && S.components?.some(c => c.id === "mod" && c.present);
     const uninstallBusy = !!uninstallView?.pending;
-    const comps = (S.components || [{ id: "game", ok: !!gamePath(), detail: gamePath() ? "Steam" : "" }, { id: "loader", ok: S.installed, detail: "UE4SS 3.0.1" }, { id: "mod", ok: S.installed, detail: "v" + S.modVersion }]).map(c => [c.id, c.ok, c.detail, c.warn]);
+    const comps = (S.components || [{ id: "game", ok: !!gamePath(), detail: gamePath() ? "Steam" : "" }, { id: "loader", ok: S.installed, detail: "UE4SS 3.0.1" }, { id: "mod", ok: S.installed, detail: "v" + S.modVersion }]).map(c => [c.id, c.ok, c.missingScript || c.detail, c.warn, c.missingScript]);
     const missing = comps.some(c => !c[1]);
-    return `<div class="comp-list">${comps.map(([id, ok, detail, warn]) => `<div class="comp">${compState(ok)}<span class="comp-name">${esc(t("comp." + id))}<small>${esc(detail)}</small></span>${warn ? `<span class="chip chip-amber">${esc(t("comp.untested"))}</span>` : ""}<span class="${ok ? "muted" : ""}" style="font-size:12.5px">${esc(t(ok ? "comp.ok" : id === "mod" && detail ? "comp.outdated" : "comp.missing"))}</span></div>`).join("")}</div>
+    return `<div class="comp-list">${comps.map(([id, ok, detail, warn, missingScript]) => `<div class="comp">${compState(ok)}<span class="comp-name">${esc(t("comp." + id))}<small>${esc(detail)}</small></span>${warn ? `<span class="chip chip-amber">${esc(t("comp.untested"))}</span>` : ""}<span class="${ok ? "muted" : ""}" style="font-size:12.5px">${esc(t(ok ? "comp.ok" : id === "mod" && detail && !missingScript ? "comp.outdated" : "comp.missing"))}</span></div>`).join("")}</div>
       ${ui.installing ? `<div style="margin-top:10px"><div class="progress"><i style="width:${Math.round(ui.installing.ratio * 100)}%"></i></div><div class="progress-meta"><span>${esc(t("comp.installing", { step: t("comp." + ui.installing.step) }))}</span><span>${Math.round(ui.installing.ratio * 100)}%</span></div></div>`
         : (missing || removable) ? `<div class="callout-actions">
           ${missing ? `<button class="btn btn-primary btn-sm" type="button" data-action="install-components" ${uninstallBusy ? "disabled" : ""}>${icon("download", "icon-sm")}${esc(t("comp.install"))}</button>` : ""}
@@ -3548,7 +3606,8 @@
 
   async function savePoolList() {
     if (!ui.poolDraft || poolDraftStale() || ui.busy.has("pool-save")) return;
-    const { revision, pools } = ui.poolDraft;
+    const draft = ui.poolDraft;
+    const { revision, pools } = draft;
     if (pools.some(pool => !pool.name.trim())) {
       toast({ kind: "error", title: t("pool.needName") }); return;
     }
@@ -3556,10 +3615,12 @@
     renderPage();
     try {
       await RT.saveMonsterPools(pools, revision);
+      if (ui.poolDraft !== draft || draft.scope !== S.poolStatus.scope) return;
       ui.poolDraft = null;
       toast({ kind: "success", title: t("pool.saved") });
     } catch (error) {
-      toast({ kind: "error", title: t("pool.saveFailed"), body: error.detail || error.message });
+      const unknown = error.code === "submissionUnknown";
+      toast({ kind: unknown ? "warning" : "error", title: t(unknown ? "history.state.uncertain" : "pool.saveFailed"), body: reasonText(error.code, error.detail || error.message) });
     } finally {
       ui.busy.delete("pool-save");
       if (ui.page === "pool") renderPage();
@@ -4289,17 +4350,22 @@
   async function clearQueue() {
     if (ui.busy.has("clearQueue")) return;
     ui.busy.add("clearQueue");
+    const scope = [S.poolStatus?.scope, S.arenaRosterSession];
+    const sameScope = () => scope[0] === S.poolStatus?.scope && scope[1] === S.arenaRosterSession;
     const refresh = () => { if (ui.page === "arena") renderBanner(); if (dlg?.kind === "history") setDialog(historyHTML()); };
     refresh();
     try {
       const r = await RT.clearQueue();
+      if (!sameScope()) return;
       const n = (r.cleared || 0) + (r.interrupted || 0);
       if (r.files_left?.length) toast({ kind: "warning", title: n ? t("toast.queue.cleared", { n }) : t("toast.queue.empty"), body: t("toast.queue.filesLeft") });
       else if (r.summon_cancel_requested) toast({ kind: "info", title: t("history.clearRequested"), body: t("history.clearHelp") });
       else if (n) toast({ kind: "success", title: t("toast.queue.cleared", { n }), body: t("toast.queue.cleared.body") });
       else toast({ kind: "info", title: t("toast.queue.empty") });
     } catch (error) {
-      toast({ kind: "error", title: t("toast.queue.failed"), body: reasonText(error.code, error.detail) });
+      if (!sameScope()) return;
+      const unknown = error.code === "submissionUnknown";
+      toast({ kind: unknown ? "warning" : "error", title: t(unknown ? "history.state.uncertain" : "toast.queue.failed"), body: reasonText(error.code, error.detail) });
     } finally {
       ui.busy.delete("clearQueue");
       refresh();
@@ -4698,7 +4764,7 @@
     },
     "fun-toggle": el => toggleFun(el.dataset.feature),
     "immortal-toggle": el => toggleImmortal(el.dataset.team),
-    "ai-open": async () => { if (!ui.aiLoaded) await loadAiValues(); ui.aiDraft = null; aiDialog(); },
+    "ai-open": () => openAi(),
     "ai-preset": el => {
       const groups = el.dataset.group ? [el.dataset.group] : AI_GROUPS;
       for (const g of groups) for (const [k, v] of Object.entries(AI_PRESET[g])) ui.aiDraft[k] = String(v);
@@ -5205,6 +5271,7 @@
           else if (p.has("companionManager")) cmPoll();
           if (p.has("diff")) renderDifficulty();
           if (p.has("match")) renderMatch();
+          else if (aiRead && aiRead.scope !== aiScope()) renderAi();
           if (p.has("battle")) renderBattle();
           else if (p.has("clock")) renderClock();
           if (p.has("arenaRoster") || (p.has("battle") && dlg?.kind === "arena-roster")) loadArenaRoster(arenaRosterView);

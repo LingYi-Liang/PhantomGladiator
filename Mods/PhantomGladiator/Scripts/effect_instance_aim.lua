@@ -2,10 +2,16 @@
 local U=require('ue_observe')
 local Effects={}
 Effects.paths={asset='/Script/Niagara.NiagaraComponent:SetAsset',activate='/Script/Engine.ActorComponent:Activate'}
+Effects.paths.maskDeactivated='/Script/PBZCombatAsset.PBZ_ParticleBullet:OnParticleDeactivated'
 Effects.systems={NS_ZuoShangLongTi_SwordFormation_202=true,
     NS_MengHua_SpaceTear_001=true,NS_Troop_WireAtk_001_Wire=true,
     NS_ChiYingGuRen_MaskRing_001=true,NS_ChiYingGuRen_MaskRing_002=true}
 local COLLECTION='/PBZVFXPack/VFX/A_Niagara/CommonNPC/NPC_CharInfo_001.NPC_CharInfo_001'
+local MASK_DIR='/PBZCombatAsset/ActorData/Mobs/YingMei/Ability/YingMei_RedShadowBoneBlade/BulletData/Mask/'
+local MASK_LIFE={}
+for leaf,seconds in pairs({BD_YingMei_RedShadowBoneBlade_Skill_Buff=6,BD_YingMei_RedShadowBoneBlade_Skill_SwordMode_Buff=2.4})do
+    MASK_LIFE[MASK_DIR..leaf..'.'..leaf]=seconds
+end
 local LIB='/Script/Niagara.Default__NiagaraFunctionLibrary'
 local LIMIT_SECONDS=20
 local function call(object,method,...)
@@ -51,6 +57,7 @@ function Effects.new(options)
     local find,construct=options.find or StaticFindObject,options.construct or StaticConstructObject
     local register,unregister=options.register or RegisterHook,options.unregister or UnregisterHook
     local groups,records,hooks,failAt={},{},{},{}
+    local heldMasks={}
     local serial,frame,armedUntil,nextScan,loop,internal=0,0,0,0,nil,0
     local loopGeneration,cancelAt=0,0
     local nextHook=0
@@ -80,9 +87,77 @@ function Effects.new(options)
     local function allowed(key)
         return key and options.allowed(key)==true
     end
+    local function maskShot(bullet,comp,original,key)
+        if not key or not U.valid(bullet) or U.key(U.field(bullet,'ParticleComponent'))~=U.key(comp) then return end
+        local data=U.field(bullet,'BulletData')
+        local path=name(data)
+        local life=path and MASK_LIFE[path:match('^%S+ (/.+)$')]
+        if not life or U.key(U.field(data,'Particle'))~=U.key(original) then return end
+        local caster=U.field(bullet,'BulletOwnerAvatar')
+        local w=world()
+        if U.key(caster)~=key or not U.inWorld(caster,w) or not U.inWorld(bullet,w) or not U.inWorld(comp,w) then return end
+        local _,owner=call(comp,'GetOwner')
+        if U.key(owner)~=U.key(bullet) then
+            if not U.valid(owner) or U.valid(U.field(owner,'AbilitySystemComponent')) or U.field(owner,'BulletStatus')~=nil then return end
+            local _,attached=call(comp,'GetAttachParent')
+            local root=U.key(U.field(bullet,'SceneRoot'))
+            if not root or U.key(attached)~=root or U.key(select(2,call(attached,'GetOwner')))~=U.key(bullet) then return end
+        end
+        return life
+    end
     local function mutate(comp,method,...)
         internal=internal+1;local ok,value=call(comp,method,...);internal=internal-1
         return ok,value
+    end
+    local function markShot(item)
+        item.world=U.key(world())
+        item.data=U.key(U.field(item.bullet,'BulletData'))
+        item.ability=U.key(U.field(item.bullet,'BulletSourceAbility'))
+        item.task=U.key(U.field(item.bullet,'TimeToDestroyTask'))
+    end
+    local function sameShot(item)
+        local task=U.key(U.field(item.bullet,'TimeToDestroyTask'))
+        if item.task and task~=item.task and (task or U.field(item.bullet,'BulletStatus')==2) then return false end
+        if not item.task then item.task=task end
+        return item.world==U.key(world()) and item.data==U.key(U.field(item.bullet,'BulletData'))
+            and item.ability==U.key(U.field(item.bullet,'BulletSourceAbility'))
+            and maskShot(item.bullet,item.comp,item.original,item.key)
+    end
+    local function unpause(h)
+        if h.held and select(2,call(h.comp,'IsPaused'))==true then mutate(h.comp,'SetPaused',false) end
+    end
+    local function sameMaskAsset(h)
+        local asset=U.key(U.field(h.comp,'Asset'))
+        local item=records[U.key(h.comp)]
+        return asset==U.key(h.original) or item and asset==U.key(item.copy)
+    end
+    local function retire(h)
+        if select(2,call(h.comp,'IsActive'))~=false then mutate(h.comp,'Deactivate') end
+        if not sameShot(h) or not sameMaskAsset(h) then return true end
+        if select(2,call(h.comp,'IsActive'))~=false then return false end
+        unpause(h)
+        return true
+    end
+    -- BulletStatus and OnParticleDeactivated have priority over this finite observation
+    -- window. GetLifeSpan, when available, is remaining time; pooled actor age is not.
+    local function holdMask(comp,bullet,original,key,life)
+        local id=U.key(comp)
+        if not id or heldMasks[id] or U.field(bullet,'BulletStatus')~=2 then return end
+        local ok,on=call(comp,'IsActive');local read,paused=call(comp,'IsPaused')
+        if not ok or on~=true or not read or paused~=false then return end
+        local now=clock()
+        local item=records[id]
+        local deadline=(item and item.since or now)+life
+        local _,remaining=call(bullet,'GetLifeSpan')
+        if type(remaining)=='number' and remaining>0 then deadline=math.min(deadline,now+remaining) end
+        local called=mutate(comp,'SetPaused',true)
+        local _,back=call(comp,'IsPaused')
+        if called and back==true then
+            local h={bullet=bullet,key=key,comp=comp,original=original,deadline=deadline,
+                waitUntil=now+0.4,held=true,last=now}
+            markShot(h);heldMasks[id]=h
+            log('mask-wait:'..id,'面具等待有效对手：本枚暂停读回=true；源='..key)
+        end
     end
     local function copy(template,outer,label)
         if type(construct)~='function' or not U.valid(template) or not U.valid(outer) then return nil end
@@ -180,18 +255,18 @@ function Effects.new(options)
         local currentWorld=world()
         if not currentWorld or group.world~=U.key(currentWorld)or not U.inWorld(group.actor,currentWorld)then return false end
         local target=options.targetOf(key)
-        if not U.valid(target)or not U.inWorld(target,currentWorld)then return false end
+        if not U.valid(target)or not U.inWorld(target,currentWorld)then return nil end
         local spot=at(target)
-        if not spot then return false end
+        if not spot then return nil end
         local wrote=call(group.collection,'SetColorParameter','CharRootPos',spot)
         local read,value=call(group.collection,'GetColorParameter','CharRootPos')
         if not wrote or not read or not same(color(value),spot)then return false end
-        group.frame=frame;group.last=clock();group.point=spot
+        group.frame=frame;group.last=clock();group.point=spot;group.target=target
         return true
     end
     local function restore(item,reason,reactivate)
         if not U.valid(item.comp)or not U.valid(item.original)then return true end
-        if U.key(U.field(item.comp,'Asset'))~=U.key(item.copy)then return true end
+        if U.key(U.field(item.comp,'Asset'))~=U.key(item.copy) or item.bullet and not sameShot(item) then return true end
         local currentWorld=world()
         if not currentWorld or item.world~=U.key(currentWorld) or not U.inWorld(item.comp,currentWorld)then return true end
         if clock()<(item.restoreAt or 0)then return false end
@@ -203,10 +278,10 @@ function Effects.new(options)
             log('stop:'..tostring(U.key(item.comp)),'特效停止未确认（'..reason..'），暂不切回原资产')
             return false
         end
-        if U.key(U.field(item.comp,'Asset'))~=U.key(item.copy)then return true end
+        if U.key(U.field(item.comp,'Asset'))~=U.key(item.copy) or item.bullet and not sameShot(item) then return true end
         local changed=mutate(item.comp,'SetAsset',item.original,false)
         local good=U.key(U.field(item.comp,'Asset'))==U.key(item.original)
-        if good and reactivate==true and own(item.comp)==item.key and allowed(item.key)then mutate(item.comp,'Activate',true)end
+        if good and reactivate==true and not item.bullet and own(item.comp)==item.key and allowed(item.key)then mutate(item.comp,'Activate',true)end
         log('restore:'..tostring(U.key(item.comp)),'还原特效资产（'..reason..'）：调用='..tostring(changed)..'；读回='..tostring(good))
         return good
     end
@@ -220,20 +295,34 @@ function Effects.new(options)
         local group,problem=makeGroup(key,actor,currentWorld)
         local asset
         if group then asset,problem=system(group,original)end
-        if not asset or not updateGroup(group,key)then
+        local ready
+        if asset then ready=updateGroup(group,key) end
+        if asset and ready==nil then return nil end -- a late AI target can arrive before this short-lived emitter ends
+        if not asset or not ready then
             failAt[stamp]=clock()+5;self.failed=self.failed+1
             log('failed:'..stamp,'私有特效目标准备未确认：'..tostring(problem or '当前敌人或坐标读回失败')..'；源='..tostring(name(actor))..'；系统='..tostring(name(original))..'；未写世界玩家坐标')
             return nil
         end
         return {comp=comp,key=key,actor=actor,actorName=name(actor),original=original,copy=asset,group=group,world=U.key(currentWorld),since=clock(),stamp=stamp}
     end
-    local function ensure(comp,key,original)
+    local function ensure(comp,key,original,bullet)
         local id=U.key(comp);if not id then return end
+        if not bullet then
+            local _,owner=call(comp,'GetOwner')
+            if maskShot(owner,comp,original,key) then bullet=owner end
+        end
+        if bullet and not heldMasks[id] and select(2,call(comp,'IsPaused'))==true then return end
         local previous=records[id]
         if previous and previous.key==key and U.key(U.field(comp,'Asset'))==U.key(previous.copy)then return end
         if previous then if not restore(previous,'归属变化')then return end;records[id]=nil end
         local item=bind(comp,key,original)
-        if not item then return end
+        if not item then
+            local life=bullet and maskShot(bullet,comp,original,key)
+            if life and not (options.paused and options.paused()) then holdMask(comp,bullet,original,key,life) end
+            return
+        end
+        item.bullet=bullet
+        if bullet then markShot(item) end
         local known,active=call(comp,'IsActive')
         if not known or type(active)~='boolean'then return end
         records[id]=item
@@ -255,7 +344,7 @@ function Effects.new(options)
             end
         end
         records[id]=item;self.changed=self.changed+1
-        log('bind:'..id,'隔离特效目标：源='..tostring(item.actorName)..'；系统='..tostring(short(original))..'；组件资产读回=true；世界玩家参数不写入')
+        log('bind:'..id,'隔离特效目标：源='..tostring(item.actorName)..'；对手='..tostring(name(item.group.target))..'；系统='..tostring(short(original))..'；组件资产读回=true；世界玩家参数不写入')
     end
     local function scan()
         local ok,bullets=pcall(options.collect or FindAllOf,'PBZ_ParticleBullet')
@@ -266,9 +355,14 @@ function Effects.new(options)
                 local key=options.ownerOf(bullet)
                 local comp=U.field(bullet,'ParticleComponent')
                 local got,owner=call(comp,'GetOwner')
-                if allowed(key) and U.valid(comp)and got and U.key(owner)==U.key(bullet)then
+                if allowed(key) and U.valid(comp)and got then
                     local current=U.field(comp,'Asset')
-                    if U.valid(current)and Effects.systems[short(current)]then ensure(comp,key,current)end
+                    if U.valid(current)and Effects.systems[short(current)]then
+                        local mask=maskShot(bullet,comp,current,key)
+                        if mask then
+                            if select(2,call(comp,'IsActive'))==true then ensure(comp,key,current,bullet) end
+                        elseif U.key(owner)==U.key(bullet) then ensure(comp,key,current) end
+                    end
                 end
             end
         end
@@ -287,16 +381,59 @@ function Effects.new(options)
         for id,item in pairs(records)do
             local key=U.valid(item.comp)and own(item.comp)
             local bullet=select(2,call(item.comp,'GetOwner'))
+            if item.bullet then
+                bullet=item.bullet
+                key=sameShot(item) and clock()>=item.since and item.key or nil
+            end
             local status=U.field(bullet,'BulletStatus')
             local ended=status~=nil and status~=1 and status~=2 or clock()-item.since>LIMIT_SECONDS
             if not U.valid(item.comp)or U.key(U.field(item.comp,'Asset'))~=U.key(item.copy)then records[id]=nil
+            elseif item.bullet and not key then
+                records[id]=nil -- no longer the same bullet, component and owner; do not rewrite a pooled occupant
             elseif item.recover then
                 if restore(item,item.recover,item.reactivate)then records[id]=nil end
             elseif key~=item.key or not allowed(key)or name(item.actor)~=item.actorName or ended then
                 if restore(item,'结束或移交')then records[id]=nil end
-            elseif not options.paused or not options.paused()then updateGroup(item.group,key)end
+            elseif not options.paused or not options.paused()then
+                local ready=updateGroup(item.group,key)
+                if not ready and item.bullet then
+                    local life=maskShot(item.bullet,item.comp,item.original,item.key)
+                    if life then holdMask(item.comp,item.bullet,item.original,key,life) end
+                end
+            end
         end
-        if clock()>=armedUntil and not next(records)then stopLoop()end
+        for id,h in pairs(heldMasks)do
+            local item=records[id]
+            local asset=U.key(U.field(h.comp,'Asset'))
+            local now=clock()
+            if not sameShot(h) or now<h.last
+                or not (asset==U.key(h.original) or item and asset==U.key(item.copy)) then
+                heldMasks[id]=nil -- already handed off: never set the new user's pause or asset
+            else
+                local _,active=call(h.comp,'IsActive')
+                local status=U.field(h.bullet,'BulletStatus')
+                local ready=item and asset==U.key(item.copy) and item.group.frame==frame and not item.recover
+                if status~=2 or active==false or not allowed(h.key) or now>=h.deadline or h.held and now>=h.waitUntil and not ready then
+                    if retire(h) then
+                        heldMasks[id]=nil
+                        log('mask-end:'..id,'面具等待结束，本枚停止读回=true')
+                    end
+                else
+                    h.last=now
+                    if h.held and ready then
+                        mutate(h.comp,'SetPaused',false);local _,paused=call(h.comp,'IsPaused')
+                        if paused==false then h.held=false;log('mask-ready:'..id,'面具跟随已确认的私有坐标，暂停读回=false') end
+                    elseif not h.held and not ready and not (options.paused and options.paused()) then
+                        local _,paused=call(h.comp,'IsPaused')
+                        if paused==false then
+                            mutate(h.comp,'SetPaused',true)
+                            h.held=select(2,call(h.comp,'IsPaused'))==true;h.waitUntil=now+0.4
+                        end
+                    end
+                end
+            end
+        end
+        if clock()>=armedUntil and not next(records)and not next(heldMasks)then stopLoop()end
     end
     local function startLoop()
         if loop then return end
@@ -320,13 +457,30 @@ function Effects.new(options)
                     local found,fn=pcall(find,path)
                     if found and U.valid(fn)then
                         local ok,a,b=pcall(register,path,function(context,asset)
-                            if not self.alive or internal>0 or not thread()or not options.active()and not next(records)then return end
+                            if not self.alive or internal>0 or not thread()or not options.active()and not next(records) and not next(heldMasks)then return end
+                            if kind=='maskDeactivated' then
+                                local bullet,comp=U.unwrap(context),U.unwrap(asset);local id=U.key(comp)
+                                local item,h=records[id],heldMasks[id]
+                                if not item and not h then return end
+                                local old=h or item
+                                if U.key(old.bullet)~=U.key(bullet) or not sameShot(old) or not sameMaskAsset(old)
+                                    or select(2,call(comp,'IsActive'))~=false then return end
+                                if h then unpause(h) end
+                                heldMasks[id]=nil
+                                if item and U.key(U.field(comp,'Asset'))==U.key(item.copy) then
+                                    mutate(comp,'SetAsset',item.original,false)
+                                    if U.key(U.field(comp,'Asset'))==U.key(item.original) then records[id]=nil end
+                                end
+                                return
+                            end
                             if kind=='activate'and clock()>=armedUntil and not next(records)then return end
                             local comp=U.unwrap(context);local id=U.key(comp)
                             if not id then return end
                             local original=kind=='asset'and U.unwrap(asset)or U.field(comp,'Asset')
                             if not records[id]and(not U.valid(original)or not Effects.systems[short(original)])then return end
                             local old=records[id];local source=own(comp)
+                            if old and old.bullet then source=sameShot(old) and old.key or nil end
+                            if old and old.bullet and not source then records[id]=nil;old=nil end
                             if old and source~=old.key then
                                 if not restore(old,'激活前归属变化')then return end
                                 records[id]=nil
@@ -352,6 +506,14 @@ function Effects.new(options)
     function self:status()return {changed=self.changed,failed=self.failed,running=next(records)~=nil}end
     function self:silence()
         self.alive=false;stopLoop()
+        if thread() then
+            for id,h in pairs(heldMasks) do
+                local item=records[id]
+                local asset=U.key(U.field(h.comp,'Asset'))
+                if h.held and sameShot(h) and (asset==U.key(h.original) or item and asset==U.key(item.copy)) and retire(h)
+                    and item and asset==U.key(item.copy) then restore(item,'卸载') end
+            end
+        end
         for kind,ids in pairs(hooks)do pcall(unregister,Effects.paths[kind],ids[1],ids[2])end
     end
     return self

@@ -53,7 +53,8 @@ local function harness()
             members=function()return h.members end,fighting=function()return h.fighting end,statics=function()return h.statics end,
             opponentOf=function(key)return h.targets[key] end,companionTargetOf=h.mapEnemy and function()return h.mapEnemy end,
             phaseAimOpponent=h.phaseAimOpponent,
-            hp=h.hp,inGameThread=function()return true end,attackFlash=h.attackFlash,readRelation=h.readRelation,
+            hp=h.hp,inGameThread=function()return h.onThread~=false end,attackFlash=h.attackFlash,readRelation=h.readRelation,
+            lionActive=h.lionActive,lionHit=h.lionHit,
             formationPlayerLookup=h.formationPlayerLookup,formationCast=h.formationCast,formationSupportTarget=h.formationSupportTarget,
             abilityTargets=function()return h.abilityTargets end,player=function()return h.player end,
             actorOf=function(key)for _,m in ipairs(h.members)do if tostring(m.actor.GetAddress())==key then return m.actor end end end,
@@ -402,6 +403,63 @@ test('only companion Meng Hua reports actual bullet targets and pre/post HP, wit
     local _,n=h.all():gsub('梦华随从弹体伤害调用','')
     assert(n==2 and h.all():find('BD_MengHua_CA_02',1,true) and h.all():find('HP=500 -> 475',1,true))
     h.members={};aim:tick();assert(h.hooks[route]==nil)
+end)
+
+test('one leased damage hook verifies the real pole receiver, both original assets and a positive HP loss',function()
+    local h=harness();h.world=object('World');h.fighting=true;h.lionOn=true
+    local route=Aim.paths.menghuaHit
+    local native=object('BP_Monster_LionDancer_P2_C',{outer=h.world})
+    local target=h.unit('blue');target.outer=h.world;target.hp=500
+    local samples={}
+    h.hp=function(obj)return obj.hp end
+    h.lionActive=function()return h.lionOn end
+    h.lionHit=function(...)samples[#samples+1]={...}end
+    local aim=h.new();aim:tick()
+    local function data(leaf,dir)
+        local path=(dir or '/PBZCombatAsset/ActorData/Mobs/LionDancer/BulletData/Prototype/')..leaf..'.'..leaf
+        return object('Data',{GetFullName=function()return 'BulletData '..path end})
+    end
+    local fire=data('BulletData_LionDancer_Prototype_FlameBall_Pole')
+    local blast=data('BulletData_LionDancer_Explosion_Pole')
+    local m=object('Module',{BulletData=fire,LastOwnerAvatar=native})
+    local child=object('Module',{BulletData=blast,LastOwnerAvatar=native})
+    local function pre(mod)h.hooks[route](mod,target,nil,nil,nil,nil)end
+    local function post(mod)h.posts[route](mod,nil,target,nil,nil,nil,nil)end
+    pre(m);pre(child);target.hp=478;post(child);post(m)
+    assert(#samples==1 and samples[1][1]==native and samples[1][2]==target and samples[1][3]==500 and samples[1][4]==478)
+    pre(m);target.hp=470;post(m);assert(#samples==2)
+    pre(m);post(m);pre(m);target.hp=480;post(m);assert(#samples==2)
+    pre(m);pre(m);target.hp=467;post(m);post(m);assert(#samples==2,'recursive module was double counted')
+    local other=object('Unrelated',{LastOwnerAvatar=h.player,BulletData=fire})
+    pre(m);pre(other);target.hp=461;post(other);post(m);assert(#samples==2,'unrelated nested hit attributed to the parent')
+    pre(m);m.BulletData=blast;target.hp=459;post(m);assert(#samples==2,'recycled module data')
+    m.BulletData=fire;pre(m);m.LastOwnerAvatar=h.player;target.hp=458;post(m);assert(#samples==2,'transferred owner')
+    m.LastOwnerAvatar=native;m.BulletData=data('BulletData_LionDancer_Prototype_FlameBall_Pole','/NotThisAsset/')
+    pre(m);target.hp=451;post(m);assert(#samples==2,'short name collision')
+    m.BulletData=fire
+    h.onThread=false;pre(m);target.hp=450;post(m);h.onThread=true;assert(#samples==2)
+    pre(m);h.world=object('NewWorld');target.hp=449;post(m);assert(#samples==2)
+    h.world=native.outer
+    pre(m);h.lionOn=false;target.hp=448;post(m);assert(#samples==2)
+    local stalePre,stalePost=h.hooks[route],h.posts[route]
+    aim:tick();assert(not h.hooks[route])
+    h.now=12;h.lionOn=true;aim:tick();assert(h.hooks[route])
+    stalePre(m,target,nil,nil,nil,nil);target.hp=441;stalePost(m,target,nil,nil,nil,nil);assert(#samples==2)
+    target.hp=0/0;pre(m);target.hp=440;post(m);assert(#samples==2)
+    pre(m);target.hp=430;post(m);assert(#samples==3)
+    aim:silence('end',false);local last=target.hp
+    stalePre(m,target,nil,nil,nil,nil);stalePost(m,target,nil,nil,nil,nil);assert(#samples==3 and target.hp==last)
+end)
+
+test('lion and Meng Hua share one registration and independently release their demand',function()
+    local h=harness();h.world=object('World');h.fighting=true;h.mapEnemy=object('Enemy');h.lionOn=true
+    h.hp=function(a)return a.hp end;h.lionActive=function()return h.lionOn end;h.lionHit=function()end
+    h.unit('blue');local meng=h.unit('companion')
+    h.members[2].class_path='/Game/Test/BP_Monster_MengHua.BP_Monster_MengHua_C'
+    local aim=h.new();aim:tick();local route=Aim.paths.menghuaHit;local installed=assert(h.hooks[route])
+    h.lionOn=false;aim:tick();assert(h.hooks[route]==installed)
+    h.lionOn=true;h.members[2]=nil;aim:tick();assert(h.hooks[route]==installed)
+    h.lionOn=false;aim:tick();assert(not h.hooks[route])
 end)
 
 test('a flying weapon holding the player when it starts goes to the opponent; its end says where it was',function()

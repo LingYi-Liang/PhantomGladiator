@@ -36,6 +36,10 @@ for _,name in ipairs({'FlyingSword','FlyingSpear','FlyingHammer_Big','FlyingGun'
 end
 local UNHOOK_SECONDS,LINES,SUMMARY_SECONDS=10,12,10
 Aim.paths.menghuaHit='/Script/SGameCombatSystem.BulletAttackModule:DealDamageToAvatar'
+local LION_DATA={}
+for _,leaf in ipairs({'BulletData_LionDancer_Prototype_FlameBall_Pole','BulletData_LionDancer_Explosion_Pole'}) do
+    LION_DATA['/PBZCombatAsset/ActorData/Mobs/LionDancer/BulletData/Prototype/'..leaf..'.'..leaf]=true
+end
 local DEPTH=8
 local STEPS={'Pawn','BulletOwnerAvatar','Owner','Instigator','Source Ability'}
 local UNLISTED_LINES,BULLET_LINES,FLIGHT_LINES,FLIGHT_PER_KIND=40,60,240,3
@@ -1197,8 +1201,60 @@ function Aim.new(options)
 
     -- Native damage dispatch is synchronous. Keep only the outer pair when identical calls nest.
     local menghuaHits,pendingHits,removeHitAt=false,{},0
+    local lionHits,lionFrames,lionReportError=false,{},false
+    local function activeLion()
+        return options.lionActive and options.lionHit and options.hp and options.world and options.lionActive()==true
+    end
+    -- A projectile can apply its explosion synchronously. Only the innermost
+    -- unchanged call may own a target's HP delta; an unrelated nested attack invalidates its parent.
+    local function sampleLion(post,module,target)
+        local targetKey=U.key(target)
+        if not targetKey then return end
+        local stack=lionFrames[targetKey]
+        if post and not stack then return end
+        local moduleKey=U.key(module)
+        if not moduleKey then return end
+        local entry=roster[targetKey]
+        if not entry and not stack then return end
+        local owner=U.field(module,'LastOwnerAvatar')
+        local data=U.field(module,'BulletData')
+        if post then
+            local frame=table.remove(stack)
+            if not frame or frame.module~=moduleKey or #stack==0 then lionFrames[targetKey]=nil end
+            if not frame or frame.module~=moduleKey or not frame.before or frame.nested or frame.entry~=entry
+                or frame.owner~=U.key(owner) or frame.data~=U.key(data) or not activeLion() then return end
+            local w=options.world()
+            if frame.world~=U.key(w) or not U.inWorld(owner,w) or not U.inWorld(target,w)
+                or fullName(owner)~=frame.sourceName or fullName(target)~=entry.name then return end
+            local after=options.hp(target)
+            if type(after)=='number' and after>-math.huge and after<frame.before then
+                local ok,errorText=pcall(options.lionHit,owner,target,frame.before,after)
+                if not ok and not lionReportError then lionReportError=true;say('桩上命中接收失败：'..tostring(errorText)) end
+            end
+            return
+        end
+        local frame
+        if stack then
+            local sameModule=stack[#stack].module==moduleKey
+            stack[#stack].nested=true
+            frame={module=moduleKey}
+            stack[#stack+1]=frame
+            if sameModule then return end
+        end
+        if not entry or not U.valid(data) or className(owner)~='BP_Monster_LionDancer_P2_C' then return end
+        local path=(fullName(data) or ''):match('^%S+ (/.+)$')
+        if not LION_DATA[path] or not activeLion() then return end
+        local w=options.world()
+        local sourceName=fullName(owner)
+        if not sourceName or fullName(target)~=entry.name or U.key(owner)==targetKey or not U.inWorld(owner,w) or not U.inWorld(target,w) then return end
+        local before=options.hp(target)
+        if type(before)~='number' or not (before>0 and before<math.huge) then return end
+        if not frame then frame={module=moduleKey};lionFrames[targetKey]={frame} end
+        frame.before,frame.entry,frame.world,frame.owner,frame.data=before,entry,U.key(w),U.key(owner),U.key(data)
+        frame.sourceName=sourceName
+    end
     local function sampleHit(post,module,...)
-        if not self.alive or not menghuaHits then return end
+        if not self.alive or not (menghuaHits or lionHits) then return end
         local thread=options.inGameThread or IsInGameThread
         if type(thread)~='function' then return end
         local checked,onThread=pcall(thread)
@@ -1206,11 +1262,13 @@ function Aim.new(options)
         local n=select('#',...)
         if n~=5 and not (post and n==6) then return end
         module=U.unwrap(module)
+        local target=U.unwrap(select(n==6 and 2 or 1,...))
+        if lionHits then sampleLion(post,module,target) end
+        if not menghuaHits then return end
         local owner=U.field(module,'LastOwnerAvatar')
         local caster=U.key(owner)
         local entry=caster and roster[caster]
         if not entry or not entry.hitKinds or not companions[caster] then return end
-        local target=U.unwrap(select(n==6 and 2 or 1,...))
         local moduleKey,targetKey=U.key(module),U.key(target)
         if not moduleKey or not targetKey then return end
         local key=moduleKey..'/'..caster..'/'..targetKey
@@ -1239,13 +1297,17 @@ function Aim.new(options)
     local function syncHitProbe(now)
         local name='menghuaHit'
         local path=Aim.paths[name]
-        pendingHits={}
-        if menghuaHits and not hooks[name] and retry:ready(path) then
-            local ok,pre,post=pcall(RegisterHook,path,function(...)sampleHit(false,...)end,function(...)sampleHit(true,...)end)
+        pendingHits={};lionFrames={}
+        local wanted=menghuaHits or lionHits
+        if wanted and not hooks[name] and retry:ready(path) then
+            local lease={}
+            local ok,pre,post=pcall(RegisterHook,path,
+                function(...)if hooks[name]==lease then sampleHit(false,...) end end,
+                function(...)if hooks[name]==lease then sampleHit(true,...) end end)
             local installed=ok and type(pre)=='number' and type(post)=='number'
             retry:result(path,installed)
-            if installed then hooks[name]={pre=pre,post=post} end
-        elseif not menghuaHits and hooks[name] and now>=removeHitAt then
+            if installed then lease.pre,lease.post=pre,post;hooks[name]=lease end
+        elseif not wanted and hooks[name] and now>=removeHitAt then
             removeHitAt=now+1
             local h=hooks[name];local ok,result=pcall(UnregisterHook,path,h.pre,h.post)
             if ok and result~=false then hooks[name]=nil end
@@ -1390,6 +1452,7 @@ function Aim.new(options)
             if now>lease.expires or options.world and lease.worldKey~=worldKey then walkActions[key]=nil end
         end
         fighters=units
+        lionHits=next(fighters)~=nil and activeLion() or false
         if added then retry:reset() end
         if next(fighters) then
             quietSince=nil
@@ -1406,7 +1469,7 @@ function Aim.new(options)
                 if now-quietSince>=UNHOOK_SECONDS then uninstall('战斗已结束') end
             end
         end
-        if menghuaHits or hooks.menghuaHit then syncHitProbe(now) end
+        if menghuaHits or lionHits or hooks.menghuaHit then syncHitProbe(now) end
         summaryAt=summaryAt or now
         if now-summaryAt>=SUMMARY_SECONDS then
             if next(hooks) then

@@ -57,7 +57,7 @@ const RealRuntime = (() => {
   }
   const SUBMIT_TIMEOUT_MS = 15000;
   const submissionMessage = () => runtimeText("reason.submissionUnknown");
-  async function submitCommand(path, body) {
+  async function submitCommand(path, body, validReceipt) {
     const controller = new AbortController();
     let timer, response;
     const timeout = new Promise((_, reject) => {
@@ -75,8 +75,13 @@ const RealRuntime = (() => {
           const detail = await response.json().catch(() => ({}));
           throw fail("rejected", detail?.error || runtimeText("runtime14.httpRejected", { status: response.status }));
         }
-        return response.json();
+        const reply = await response.json();
+        if (validReceipt && !validReceipt(reply)) throw fail("submissionUnknown", submissionMessage());
+        return reply;
       })(), timeout]);
+    } catch (error) {
+      if (error?.code === "rejected" || error?.code === "submissionUnknown") throw error;
+      throw fail("submissionUnknown", submissionMessage());
     } finally { clearTimeout(timer); }
   }
 
@@ -244,6 +249,13 @@ const RealRuntime = (() => {
     return id;
   }
   const poolUnitId = member => member.startsWith("/") ? shortOf(member) : member;
+  function validPools(data) {
+    return Number.isSafeInteger(data?.revision) && data.revision >= 0 && Array.isArray(data.pools)
+      && data.pools.every(p => p && typeof p.id === "string" && typeof p.name === "string"
+        && Array.isArray(p.unit_ids) && p.unit_ids.every(id => typeof id === "string"));
+  }
+
+  let poolVerification = null;
   async function loadMonsterPools() {
     const scope = s.poolStatus.scope;
     const revision = s.poolStatus.revision;
@@ -253,14 +265,15 @@ const RealRuntime = (() => {
     poolRead = request;
     try {
       const { response: r, data: reply } = await readJSON("/api/monster-pools");
-      if (s.poolStatus.scope !== scope) return;
-      if (!r.ok) throw fail("rejected", reply.error || runtimeText("runtime14.poolsReadFailed"));
+      if (s.poolStatus.scope !== scope || poolRead !== request) return;
+      if (!r.ok || !validPools(reply)) throw fail("rejected", reply?.error || runtimeText("runtime14.poolsReadFailed"));
+      if (poolVerification?.scope === scope) poolVerification = null;
       if (!s.monsterPools || reply.revision >= s.monsterPools.revision) {
         s.monsterPools = reply;
         emit({ type: "state", parts: new Set(["poolConfig"]) });
       }
     } catch (error) {
-      if (s.poolStatus.scope === scope) {
+      if (s.poolStatus.scope === scope && poolRead === request) {
         request.error = error.detail || runtimeText("runtime14.poolsReadFailed");
         request.retryAt = Date.now() + 5000;
         s.poolStatus.error = request.error;
@@ -273,6 +286,7 @@ const RealRuntime = (() => {
 
   async function saveMonsterPools(pools, revision) {
     const scope = s.poolStatus.scope;
+    if (poolVerification?.scope === scope) { loadMonsterPools(); throw fail("submissionUnknown", submissionMessage()); }
     const body = { revision, pools: pools.map(pool => ({ ...pool,
       unit_ids: pool.unit_ids.map(member => {
         const path = member.startsWith("/") ? member : toGame.get(member);
@@ -280,10 +294,22 @@ const RealRuntime = (() => {
         return path;
       }),
     })) };
-    const r = await fetch("/api/monster-pools", { method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) });
-    const reply = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail("rejected", reply.error || runtimeText("runtime14.poolsSaveFailed"));
+    let reply;
+    try {
+      reply = await submitCommand("/api/monster-pools", body, data =>
+        validPools(data) && data.revision === revision + 1 && data.pools.length === body.pools.length);
+    } catch (error) {
+      if (error.code === "submissionUnknown" && s.poolStatus.scope === scope) {
+        // The server may already have committed. Invalidate old GETs and require
+        // a fresh revision before the preserved draft can be submitted again.
+        poolVerification = {scope};
+        poolRead = null;
+        s.monsterPools = null;
+        emit({type:"state", parts:new Set(["poolConfig"])});
+        loadMonsterPools();
+      }
+      throw error;
+    }
     if (s.poolStatus.scope === scope && (!s.monsterPools || reply.revision >= s.monsterPools.revision)) {
       s.monsterPools = reply;
       emit({ type: "state", parts: new Set(["poolConfig"]) });
@@ -712,11 +738,13 @@ const RealRuntime = (() => {
     pollTimer = null;
     if (polling || !needsStatus()) return;
     polling = true;
+    const checkingQueue = queueReadback;
     try {
       const watched = [...waiters.keys()].slice(0, MAX_COMMANDS);
       const { response: r, data } = await readJSON("/api/status" + (watched.length ? "?watch=" + watched.join(",") : ""));
       if (!r.ok) throw new Error(String(r.status));
       apply(data);
+      if (checkingQueue === queueReadback && Array.isArray(data.queue)) queueReadback = null;
       failedPolls = 0;
     } catch (error) {
       // The native window restarts the backend when the game folder changes; ride out short gaps.
@@ -866,11 +894,22 @@ const RealRuntime = (() => {
 
   // backend.py clear_queue(): every command the game has not answered is dropped with its delivery files; the next
   // poll shows them failed (never sent) or uncertain (handed over, not answered).
+  let queueReadback = null;
   async function clearQueue() {
-    const r = await fetch("/api/queue/clear", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}" });
-    const reply = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail("rejected", reply.error || "");
-    return reply;
+    if (queueReadback) { schedulePoll(0); throw fail("submissionUnknown", submissionMessage()); }
+    try {
+      return await submitCommand("/api/queue/clear", {}, result =>
+        Number.isSafeInteger(result?.cleared) && result.cleared >= 0 &&
+        Number.isSafeInteger(result.interrupted) && result.interrupted >= 0 && Array.isArray(result.files_left) &&
+        result.files_left.every(name => typeof name === "string") &&
+        (result.summon_cancel_requested === undefined || typeof result.summon_cancel_requested === "boolean"));
+    } catch (error) {
+      if (error.code === "submissionUnknown") {
+        queueReadback = {};
+        schedulePoll(0);
+      }
+      throw error;
+    }
   }
 
   function launchGame() {

@@ -118,7 +118,10 @@ local function fixture()
 end
 if arg[2]=='fixture'then return fixture,typed end
 local passed=0
-local function test(label,fn)fn();passed=passed+1;print('PASS '..label)end
+local function test(label,fn)
+    if arg[2] and not label:find(arg[2],1,true) then return end
+    fn();passed=passed+1;print('PASS '..label)
+end
 test('owned effects receive private systems and collections while player effects and global values stay native',function()
     local h=fixture();h.effects:arm();h:step()
     assert(h.comp.Asset~=h.original and h.playerComp.Asset==h.original)
@@ -182,5 +185,125 @@ end)
 test('stopping the owned roster cancels pending scans and restores attached assets',function()
     local h=fixture();h.effects:arm();h:step();h.enabled=false;h:step()
     assert(h.loop==nil and h.comp.Asset==h.original)
+end)
+local function maskFixture()
+    local h=fixture()
+    h.original.label='NS_ChiYingGuRen_MaskRing_001'
+    local leaf='BD_YingMei_RedShadowBoneBlade_Skill_SwordMode_Buff'
+    local data=typed('BP_PBZ_ParticleBulletData_C',
+        '/PBZCombatAsset/ActorData/Mobs/YingMei/Ability/YingMei_RedShadowBoneBlade/BulletData/Mask/'..leaf..'.'..leaf)
+    data.Particle=h.original;h.bullet.BulletData=data
+    function h.bullet:GetGameTimeSinceCreation()return 600+h.now end
+    function h.bullet:GetLifeSpan()return h.remaining or 0 end
+    function h.comp:IsPaused()return self.paused==true end
+    function h.comp:SetPaused(on)self.paused=on;self.pauseWrites=(self.pauseWrites or 0)+1 end
+    return h
+end
+test('short-lived mask can acquire a confirmed enemy after its first position read',function()
+    local h=maskFixture();h.noTarget=true;h.effects:arm();h:step()
+    local firstPaused=h.comp.Asset==h.original and h.comp:IsPaused()
+    h.noTarget=false;h.now=.25;h:step()
+    local group=h.comp.Asset.ParameterCollectionOverrides[1]
+    print('MEASURE mask enemy at 250ms, isolated='..tostring(group~=nil)..' firstPaused='..tostring(firstPaused)..' poolAge=600 worldPlayerX='..h.worldColor.R)
+    assert(firstPaused and group and group.color.R==100 and h.worldColor.R==5000 and h.comp.active and not h.comp:IsPaused())
+end)
+test('native bullet retirement and known shorter lifespan beat a pending enemy',function()
+    for _,reason in ipairs({'ended','remaining'}) do
+        local h=maskFixture();h.noTarget=true;h.remaining=.12
+        h.effects:tick();h.effects:arm();h:step();assert(h.comp:IsPaused())
+        h.now=reason=='ended' and .05 or .15
+        if reason=='ended' then h.bullet.BulletStatus=3 end
+        h:step()
+        assert(not h.comp.active and not h.comp:IsPaused() and not h.activations)
+    end
+end)
+test('unload retires its pending mask on the game thread without starting the native attack',function()
+    for _,thread in ipairs({true,false}) do
+        local h=maskFixture();h.noTarget=true;h.effects:tick();h.effects:arm();h:step()
+        assert(h.comp:IsPaused())
+        h.thread=thread;h.effects:silence()
+        assert(not h.activations and not h.loop)
+        if thread then assert(not h.comp.active and not h.comp:IsPaused())
+        else assert(h.comp.active and h.comp:IsPaused() and h.comp.pauseWrites==1) end
+    end
+end)
+test('world changes and reissued destruction tasks leave the next mask occupant untouched',function()
+    for _,reason in ipairs({'task','world','ability','asset'}) do
+        local h=maskFixture();h.bullet.TimeToDestroyTask=typed('GameplayTask_WaitDelay','First')
+        h.noTarget=true;h.effects:arm();h:step()
+        assert(h.comp:IsPaused())
+        if reason=='world' then h.world=typed('World','NewWorld')
+        elseif reason=='ability' then h.bullet.BulletSourceAbility=typed('GameplayAbility','NextAbility')
+        elseif reason=='asset' then h.comp.Asset=typed('NiagaraSystem','NewSystem')
+        else h.bullet.TimeToDestroyTask=typed('GameplayTask_WaitDelay','Second') end
+        h.now=.1;h:step();h.effects:silence()
+        assert(h.comp.active and h.comp:IsPaused() and h.comp.pauseWrites==1 and #h.calls==0)
+    end
+end)
+test('map boss and player masks stay native alongside two owned casters with distinct enemies',function()
+    local h=maskFixture()
+    h.extraActor=typed('BP_Companion_C','Second',h.world);h.extraKey=U.key(h.extraActor)
+    h.extraEnemy=typed('BP_MapEnemy_C','OtherEnemy',h.world)
+    function h.extraEnemy:K2_GetActorLocation()return {X=777,Y=0,Z=0}end
+    local boss=typed('BP_Monster_YingMei_RedShadowBoneBlade_C','NativeBoss',h.world)
+    local native,nativeComp=h.makeBullet(boss);local second,secondComp=h.makeBullet(h.extraActor)
+    for _,bullet in ipairs({second,native,h.playerBullet}) do
+        bullet.BulletData=h.bullet.BulletData
+        bullet.ParticleComponent.IsPaused=h.comp.IsPaused;bullet.ParticleComponent.SetPaused=h.comp.SetPaused
+    end
+    h.list={h.bullet,second,native,h.playerBullet};h.effects:arm();h:step()
+    assert(h.comp.Asset.ParameterCollectionOverrides[1].color.R==100)
+    assert(secondComp.Asset.ParameterCollectionOverrides[1].color.R==777)
+    h.noTarget=true;h.now=.05;h:step()
+    assert(h.comp:IsPaused() and secondComp:IsPaused() and h.worldColor.R==5000)
+    assert(nativeComp.Asset==h.original and h.playerComp.Asset==h.original and not nativeComp.pauseWrites and not h.playerComp.pauseWrites)
+end)
+test('a pooled mask component attached to the bullet follows only its proven cast',function()
+    local h=maskFixture();local pool=typed('WorldSettings','PoolHost',h.world)
+    h.comp.outer=pool;function h.comp:GetOwner()return pool end
+    local root=typed('SceneComponent','BulletRoot',h.bullet)
+    function root:GetOwner()return h.bullet end
+    h.bullet.SceneRoot=root
+    function h.comp:GetAttachParent()return root end
+    h.effects:arm();h:step()
+    print('MEASURE mask pool attachment, isolated='..tostring(h.comp.Asset~=h.original))
+    assert(h.comp.Asset~=h.original and h.playerComp.Asset==h.original and h.worldColor.R==5000)
+    h.enemy.x=350;h.now=.1;h:step()
+    assert(h.comp.Asset.ParameterCollectionOverrides[1].color.R==350)
+    h.effects:tick();h.comp.active=false
+    h.hooks[Effects.paths.maskDeactivated](h.bullet,h.comp)
+    assert(h.comp.Asset==h.original,'the original system must be restored before the slot returns to its pool')
+    h.comp.GetAttachParent=function()return h.player end
+    h.comp.active=true
+    h.now=.5;h:step();assert(h.comp.Asset==h.original,'a slot alone cannot reclaim the effect')
+end)
+test('owned mask pauses without an opponent and expires without restarting or extending its lifetime',function()
+    local h=maskFixture();h.effects:arm();h.noTarget=true;h:step()
+    assert(h.comp:IsPaused() and h.comp.active)
+    for i=1,55 do h.now=i*.05;h:step() end
+    assert(not h.comp.active and not h.comp:IsPaused() and not h.activations)
+    local other=maskFixture();other.comp.paused=true;other.noTarget=true;other.effects:arm();other:step()
+    other.noTarget=false;other.now=.5;other:step()
+    assert(other.comp:IsPaused() and other.comp.active and other.comp.Asset==other.original)
+end)
+test('a mask with a private target holds when the enemy disappears, then resumes only on a confirmed enemy',function()
+    local h=maskFixture();h.effects:arm();h:step();local private=h.comp.Asset
+    h.noTarget=true;h.now=.1;h:step();assert(h.comp:IsPaused() and h.comp.Asset==private)
+    h.noTarget=false;h.enemy.x=325;h.now=.2;h:step()
+    assert(not h.comp:IsPaused() and private.ParameterCollectionOverrides[1].color.R==325)
+    h.noTarget=true;h.now=.3;h:step();assert(h.comp:IsPaused())
+    h.bullet.BulletOwnerAvatar=h.player;h.comp.paused=false;h.comp.Asset=h.original
+    local writes=#h.calls;h.now=.35;h:step()
+    assert(#h.calls==writes and not h.comp:IsPaused() and h.comp.active and h.comp.Asset==h.original)
+end)
+test('deactivation that already transfers the slot does not clear the next occupant pause',function()
+    local h=maskFixture();h.noTarget=true;h.effects:tick();h.effects:arm();h:step()
+    assert(h.comp:IsPaused())
+    function h.comp:Deactivate()
+        self.active=false;self.Asset=typed('NiagaraSystem','NativeNext')
+        h.bullet.BulletOwnerAvatar=h.player
+    end
+    h.now=.45;h:step();h.effects:silence()
+    assert(h.comp:IsPaused() and h.comp.pauseWrites==1 and h.comp.Asset.label=='NativeNext')
 end)
 print('effect_instance_aim: PASS ('..passed..' parameter/asset isolation checks; no game accessed)')

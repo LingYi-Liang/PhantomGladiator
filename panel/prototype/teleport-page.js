@@ -79,7 +79,10 @@ window.PGTeleport = (() => {
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const rt = () => window.PGRuntime, root = () => document.querySelector("#teleport-page");
   const BACK = "BACK";
-  let data = null, failed = "", loading = false, query = "", onlyBound = false, capture = "", notice = "", noticeKind = "", busy = false, subscribed = false, bound = null, shown = "", keysBound = false;
+  let data = null, failed = "", query = "", onlyBound = false, capture = "", notice = "", noticeKind = "", busy = false, subscribed = false, bound = null, shown = "", keysBound = false;
+  let loadedKeys = null, read = null;
+  const session = () => JSON.stringify([rt()?.state?.arenaRosterSession || "", rt()?.state?.poolStatus?.scope || "", !!rt()?.online?.()]);
+  const keyVersion = () => JSON.stringify([session(), state().keys]);
 
   // The same chords the mod's key router accepts (key_router.lua Router.valid / Router.label).
   const NAMES = { 8: "Backspace", 9: "Tab", 13: "Enter", 19: "Pause", 20: "CapsLock", 32: "Space", 33: "PageUp", 34: "PageDown", 35: "End", 36: "Home",
@@ -148,7 +151,9 @@ window.PGTeleport = (() => {
     return { online, supported: online && tp.supported === true, pending: tp.pending === true, canReturn: tp.canReturn === true, message: tp.message || "", keys: tp.keysRevision || 0 };
   }
   function keyHTML(target, usable) {
-    const key = data.keys?.[target], capturing = capture === target;
+    const current = loadedKeys === keyVersion();
+    usable = usable && current;
+    const key = current && data.keys?.[target], capturing = capture === target;
     const label = capturing ? t("tp.key.capture") : key ? keyLabel(key.key_code, key.modifiers) : t("tp.key.none");
     const title = key && !key.active ? t("tp.key.inactive", { why: modText(key.message || "") }) : t("tp.key.title");
     return `<button class="tp-key${key ? " is-set" : ""}${key && !key.active ? " is-off" : ""}${capturing ? " is-capturing" : ""}" type="button" data-tp-action="key" data-target="${esc(target)}" title="${esc(title)}" ${usable ? "" : "disabled"}>${esc(label)}</button>`;
@@ -182,7 +187,7 @@ window.PGTeleport = (() => {
   function render() {
     const el = root();
     if (!el) return;
-    if (!data) {
+    if (!data || failed) {
       el.innerHTML = failed
         ? `<div class="tp-loading"><h2>${esc(t("tp.loadFailed"))}</h2><p>${esc(modText(failed))}</p><button class="btn btn-secondary" type="button" data-tp-action="reload">${esc(t("tp.retry"))}</button></div>`
         : `<div class="tp-loading" role="status">${esc(t("tp.loading"))}</div>`;
@@ -198,10 +203,11 @@ window.PGTeleport = (() => {
   // Status and buttons only: the search box keeps its focus and caret.
   function refresh() {
     const el = root();
-    if (!el || !data) return render();
+    if (!el || !data || failed) return render();
     const status = el.querySelector("#tp-status"), groups = el.querySelector("#tp-groups");
-    if (status) status.innerHTML = statusHTML();
-    if (groups) groups.innerHTML = groupsHTML();
+    if (!status || !groups) return render();
+    status.innerHTML = statusHTML();
+    groups.innerHTML = groupsHTML();
   }
   function nameOf(target) {
     if (target === BACK) return t("tp.back");
@@ -221,23 +227,45 @@ window.PGTeleport = (() => {
     }
     busy = false; refresh();
   }
-  async function reloadKeys() {
-    try { const reply = await rt().teleport.load(); if (data) data.keys = reply.keys || {}; } catch (error) { /* the old keys stay shown */ }
+  function reloadKeys(force = false) {
+    const key = keyVersion();
+    if (!force && read?.key === key) return read.promise;
+    if (!force && loadedKeys === key) return Promise.resolve(true);
+    const request = {key};
+    read = request; loadedKeys = null; failed = ""; capture = "";
+    if (data) data.keys = {};
+    refresh();
+    request.promise = Promise.resolve().then(() => rt().teleport.load()).then(reply => {
+      if (read !== request || key !== keyVersion()) return false;
+      if (!Array.isArray(reply?.groups) || (reply.keys != null && (typeof reply.keys !== "object" || Array.isArray(reply.keys))))
+        throw new Error(t("tp.loadFailed"));
+      data = {...reply, keys:reply.keys || {}};
+      loadedKeys = key;
+      return true;
+    }).catch(error => {
+      if (read === request && key === keyVersion()) failed = error.detail || error.message || String(error);
+      return false;
+    }).finally(() => {
+      if (read === request) { read = null; refresh(); }
+    });
+    return request.promise;
   }
   async function saveKey(target, vk, mask) {
-    if (busy) return;
+    if (busy || loadedKeys !== keyVersion()) return;
+    const origin = session();
     busy = true; capture = ""; notice = ""; refresh();
     try {
       const job = await rt().command("configure_teleport_key", { place: target, key_code: vk, modifiers: mask });
+      if (origin !== session()) return;
       if (job.status === "succeeded") {
-        await reloadKeys();
+        if (!await reloadKeys(true) || origin !== session()) return;
         notice = vk ? t("tp.key.saved", { name: nameOf(target), key: keyLabel(vk, mask) }) : t("tp.key.removed", { name: nameOf(target) });
         noticeKind = "ok";
       } else { notice = t("tp.key.failed", { why: why(job) }); noticeKind = "error"; }
     } catch (error) {
       notice = t("tp.key.failed", { why: error.detail || error.message || String(error) }); noticeKind = "error";
     }
-    busy = false; refresh();
+    finally { busy = false; refresh(); }
   }
   function onClick(event) {
     const button = event.target.closest?.("[data-tp-action]");
@@ -286,20 +314,16 @@ window.PGTeleport = (() => {
     // The status polls about once a second; the page is redrawn only when the teleport state itself changed.
     if (!subscribed && rt()?.subscribe) { subscribed = true; rt().subscribe(async event => {
       if (event.type !== "state" && event.type !== "demo") return;
-      const before = shown ? JSON.parse(shown).keys : 0, s = state();
-      const now = JSON.stringify(s);
-      if (now === shown || !root()) return;
+      if (!root()) return;
+      const now = JSON.stringify([state(), session()]);
+      if (now === shown) return;
       shown = now;
-      if (data && s.keys !== before && !busy) await reloadKeys();   // keys changed in the game (another window, a restart)
-      if (!capture) refresh();
+      if (keyVersion() !== loadedKeys) await reloadKeys();
+      else if (!capture) refresh();
     }); }
-    shown = JSON.stringify(state());
-    capture = "";
-    if (data || loading) { render(); return; }
-    loading = true; render();
-    try { data = await rt().teleport.load(); data.keys = data.keys || {}; failed = ""; }
-    catch (error) { failed = error.detail || error.message || String(error); }
-    loading = false; render();
+    shown = JSON.stringify([state(), session()]);
+    capture = ""; render();
+    if (!data || loadedKeys !== keyVersion()) await reloadKeys();
   }
   return { html, mount };
 })();

@@ -44,6 +44,89 @@ function harness(handler, lang = 'zh') {
 }
 
 (async () => {
+  if (!only || only === 'poolAndClear') {
+    const pool = {id:'x',name:'Pool',team:'blue',count:1,key_code:0,modifiers:0,unit_ids:['/Game/Test.Test_C']};
+    for (const scenario of ['ok','pending','body','cut','invalid','rejected','scope']) {
+      const blocked = deferred(), inspect = deferred();
+      let posts=0,requireRead=false,scope='A';
+      const h=harness((path,opts)=>{
+        if (opts.method==='POST') {
+          posts++;
+          if(scenario==='pending')return blocked.promise;
+          if(scenario==='body')return Promise.resolve({ok:true,json:()=>blocked.promise});
+          if(scenario==='cut')return Promise.resolve({ok:true,json:async()=>{throw SyntaxError('truncated')}});
+          if(scenario==='invalid')return Promise.resolve(response({}));
+          if(scenario==='rejected')return Promise.resolve(response({error:'denied'},false));
+          if(scenario==='scope')return blocked.promise;
+          return Promise.resolve(response(path==='/api/queue/clear'?{cleared:2,interrupted:0,files_left:[]}:{revision:2,pools:[pool]}));
+        }
+        if(path==='/api/monster-pools') return requireRead?inspect.promise:Promise.resolve(response({revision:1,pools:[pool]}));
+        if(path.startsWith('/api/status')){
+          const v=status();v.runtime_dir=scope;v.monster_pools={revision:1,keys:{}};return Promise.resolve(response(v));
+        }
+        return Promise.resolve(response({}));
+      });
+      await flush();requireRead=true;
+      let saveSettled=false, clearSettled=false;
+      const saved=h.rt.saveMonsterPools([pool],1).then(x=>x,e=>e).finally(()=>{saveSettled=true;});
+      if(scenario==='scope'){
+        scope='B';await h.advance(500);inspect.resolve(response({revision:1,pools:[pool]}));await flush();
+        blocked.resolve(response({revision:2,pools:[pool]}));await saved;assert.equal(h.rt.state.monsterPools.revision,1);
+        continue;
+      }
+      const cleared=h.rt.clearQueue().then(x=>x,e=>e).finally(()=>{clearSettled=true;});
+      await flush();
+      if(scenario==='pending'||scenario==='body')await h.advance(15100);
+      assert(saveSettled && clearSettled, 'the fake clock passed the submission deadline with a control still pending');
+      const a=await saved, c=await cleared;
+      if(scenario==='ok'){assert.equal(a.revision,2);assert.equal(c.cleared,2);}
+      else if(scenario==='rejected'){assert.equal(a.code,'rejected');assert.equal(c.code,'rejected');}
+      else {
+        assert.equal(a.code,'submissionUnknown');assert.equal(c.code,'submissionUnknown');
+        assert.equal(h.rt.state.monsterPools,null,'pool revision must be re-read');
+        inspect.resolve(response({revision:2,pools:[pool]}));await flush();assert.equal(h.rt.state.monsterPools.revision,2);
+        blocked.resolve(response({}));await flush();assert.equal(posts,2,'no automatic POST retry');
+      }
+      for(const r of h.requests.filter(r=>r.options.method==='POST'))assert(r.options.signal);
+    }
+  }
+
+  if (!only || only === 'poolAndClear') {
+    // After an ambiguous POST both controls require a newly issued, successful GET.
+    const poll=deferred(), poolReadback=deferred(); let checking=false, posts=0;
+    const p={id:'a',name:'A',unit_ids:[]};
+    const h=harness((url,options)=>{
+      if(options.method==='POST'){posts++;return Promise.resolve(response({}));}
+      if(url.startsWith('/api/status')) {
+        const reply=status();reply.runtime_dir='A';reply.monster_pools={revision:1,keys:{}};
+        if(checking)return poll.promise;
+        return Promise.resolve(response(reply));
+      }
+      if(url==='/api/monster-pools')return checking?poolReadback.promise:Promise.resolve(response({revision:1,pools:[p]}));
+      return Promise.resolve(response({}));
+    });
+    await flush();checking=true;
+    const [a,c]=await Promise.all([h.rt.saveMonsterPools([p],1).catch(e=>e),h.rt.clearQueue().catch(e=>e)]);
+    assert.equal(a.code,'submissionUnknown');assert.equal(c.code,'submissionUnknown');
+    await Promise.all([h.rt.saveMonsterPools([p],1).catch(e=>assert.equal(e.code,'submissionUnknown')),
+      h.rt.clearQueue().catch(e=>assert.equal(e.code,'submissionUnknown'))]);
+    assert.equal(posts,2,'repeat clicks cannot write while readback is outstanding');
+    const reply=status();reply.runtime_dir='A';reply.monster_pools={revision:1,keys:{}};poll.resolve(response(reply));
+    poolReadback.resolve(response({revision:1,pools:[p]}));await h.advance(500);await flush();
+    await Promise.all([h.rt.saveMonsterPools([p],1).catch(()=>{}),h.rt.clearQueue().catch(()=>{})]);
+    assert.equal(posts,4,'a new manual click is allowed after fresh confirmation');
+    const app = fs.readFileSync(__dirname+'/prototype/app.js','utf8');
+    const pick=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)+1));
+    const draft={revision:1,scope:'A',pools:[p]}, alerts=[];
+    const ctx={S:{poolStatus:{scope:'A'},arenaRosterSession:'a'},ui:{page:'other',poolDraft:draft,busy:new Set()},
+      RT:h.rt,dlg:null,toast:x=>alerts.push(x),renderPage(){},poolDraftStale:()=>false,t:k=>k,reasonText:(k,s)=>s||k};
+    vm.runInNewContext(pick('  async function savePoolList()', '  async function summonFromPool(')+
+      pick('  async function clearQueue()', '  function openHistory()'),ctx);
+    await ctx.savePoolList();await ctx.clearQueue();
+    assert.equal(ctx.ui.poolDraft,draft);assert.equal(ctx.ui.busy.size,0);
+    assert.equal(alerts.length,2);assert(alerts.every(x=>x.kind==='warning' && x.title==='history.state.uncertain'));
+  }
+
   if (!only || only === 'catalogIdentity') {
     let online=false, generation=1, reads=0, value=1;
     const delayed=deferred();

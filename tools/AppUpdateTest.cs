@@ -28,6 +28,19 @@ namespace PhantomGladiator
 
         static int Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == "--interrupt")
+            {
+                AppSwap.ApplyWithProgress(args[1], Dir, delegate(string phase)
+                {
+                    if (phase == args[2]) Process.GetCurrentProcess().Kill();
+                });
+                return 4; // missing the requested checkpoint fails the test
+            }
+            if (args.Length == 2 && args[0] == "--recover")
+            {
+                try { AppSwap.Cleanup(Dir); File.WriteAllText(args[1], "ok\n" + State()); return 0; }
+                catch (IOException e) { File.WriteAllText(args[1], "blocked: " + e.Message); return 2; }
+            }
             if (args.Length == 3 && args[0] == "--swap")
             {
                 if (LoadLibrary(Path.Combine(Dir, "Fake.dll")) == IntPtr.Zero)

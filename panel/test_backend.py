@@ -54,6 +54,19 @@ class BridgeTests(unittest.TestCase):
                    (f"game_ready\t{str(ready).lower()}\n" if ready is not None else "")+
                    'function_keys_schema\t4\nfunction_keys_epoch\tfixture-keys\nfunction_keys_revision\t0\n')
 
+    def test_structured_status_bounded_separately_from_short_messages(self):
+        prefix = "schema_version\t1\nheartbeat_unix\t100\ngame_session\ts\ngame_ready\ttrue\nunit_rules\t"
+        tail = ";BP_Monster_XiaoXue:entourage=on"
+        rules = "a" * (131072 - len(tail)) + tail
+        targets = ";".join(f"{93000000000+i}:BP_Monster_MaleThug_Sword_Blue_C:red" for i in range(1, 25))
+        self.write("status.tsv", prefix + rules + "\ntrack_targets\t" + targets + "\n")
+        game = self.bridge.status()["game"]
+        self.assertTrue(game["ready"])
+        self.assertEqual(game["values"]["unit_rules"], rules)
+        self.assertEqual(game["values"]["track_targets"], targets)
+        self.write("status.tsv", prefix + "a" * 262144 + "\n")
+        self.assertFalse(self.bridge.game_status()["online"])
+
     def test_squad_preference_can_be_saved_offline_without_touching_the_party(self):
         initial = self.bridge.companion_manager()["squad"]
         self.assertEqual(initial, {"enabled": False, "revision": "0"})
@@ -549,6 +562,20 @@ class BridgeTests(unittest.TestCase):
         settings = self.bridge.ai_params()
         self.assertEqual(settings["values"], {"近距离进攻概率": 0.5})
         self.assertEqual(len(settings["fields"]), 65)
+
+    def test_ai_settings_during_install_of_a_replacement(self):
+        name = "ai-params-settings.tsv"
+        self.assertEqual(self.bridge.ai_params()["values"], {})
+        self.write(name + ".previous", "AIParamsV1\n近距离进攻概率\t0.4\n中距离进攻概率\t0.7\n")
+        self.assertEqual(self.bridge.ai_params()["values"], {"近距离进攻概率": 0.4, "中距离进攻概率": 0.7})
+        self.write(name, "AIParamsV1\n近距离进攻概率\t0.8\n")
+        self.assertEqual(self.bridge.ai_params()["values"], {"近距离进攻概率": 0.8})
+        self.write(name, "AIParamsV1\n")
+        self.assertEqual(self.bridge.ai_params()["values"], {})
+        for partial in ("", "wrong\n", "AIParamsV1\n近距离进攻概率\t"):
+            self.write(name,partial)
+            with self.assertRaises(backend.ValidationError):
+                self.bridge.ai_params()
 
     def test_ai_param_lists_agree(self):
         root = Path(__file__).resolve().parent.parent

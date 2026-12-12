@@ -171,7 +171,7 @@ local function harness()
             function comp:GetPosition()return self.position end
             function comp:SetPlayRate(rate)self.rate=rate end
             function comp:GetPlayRate()return self.rate end
-            function comp:GetAnimInstance()return object('SingleNode',{SetRootMotionMode=function(_,mode)comp.rootMotion=mode end})end
+            function comp:GetAnimInstance()return object('SingleNode',{SetRootMotionMode=function(self,mode)comp.rootMotion=mode;self.RootMotionMode=mode end})end
             function comp:IsPlaying()return self.playing~=nil end
             function comp:K2_DestroyComponent(target)
                 if not opts.ignoreDestroy then self.destroyed=(target==self) end
@@ -1535,6 +1535,46 @@ do
 end
 -- 1-4: a target with no pair of its own, a Hun body the nearest executor of the Hun bodies: the Hun weapon's pair,
 -- only when the target's skeleton is the executed montage's.
+-- Reflection exposes GetPhysicsAsset on USkeletalMesh, not USkinnedMeshComponent.
+for _,case in ipairs({'mesh','getter','override','fallback','missing','refused'}) do
+    local h=harness()
+    local actor=h.enemy({X=0,Y=0,Z=0})
+    local clip=DATA.GA_Hun_BEx_MoYuan_C.clip
+    h.found[clip].Skeleton=h.found[HUN_SKELETON_PATH].Skeleton
+    local engine=h.new()
+    local pose=assert(engine:borrowPolePose(actor,clip,true))
+    local body=h.components[1]
+    local writes=0
+    local physics=object('PhysicsAsset')
+    local key='/HuaShira/Characters/Hero/Hero_Hun/Hero_Hun_PhysicsAsset.Hero_Hun_PhysicsAsset'
+    function body:GetSkeletalMeshAsset()return self.asset end
+    if case=='mesh' then body.asset.PhysicsAsset=physics end
+    if case=='getter' then function body.asset:GetPhysicsAsset()return physics end end
+    if case=='override' then body.PhysicsAssetOverride=physics end
+    if case=='fallback' or case=='refused' then h.found[key]=physics end
+    local sets=0
+    function body:SetPhysicsAsset(v)
+        sets=sets+1
+        if case=='fallback' then self.PhysicsAssetOverride=v end
+    end
+    function body:SetCollisionEnabled(v)self.query=v;writes=writes+1 end
+    function body:SetGenerateOverlapEvents(v)self.overlap=v end
+    function body:SetCollisionResponseToAllChannels(v)assert(v==0) end
+    function body:SetCollisionObjectType(v)self.kind=v end
+    function body:SetCollisionResponseToChannel(t,v)assert(t==14);self.trace=v end
+    function body:GetCollisionObjectType()return self.kind end
+    function body:GetCollisionEnabled()return self.query end
+    function body:GetCollisionResponseToChannel(t)assert(t==14);return self.trace end
+    actor['Hitreact Component']=object('Hit',{GetBodyDataForOverlap=function(_,c)return c==body end})
+    local expected=case~='missing' and case~='refused'
+    assert(not body.query and pose:enablePoleHits()==expected and pose:enablePoleHits()==expected,case)
+    if expected then assert(writes==2 and body.query==1 and body.kind==16 and not body.overlap and body.trace==1)
+    else assert(body.query==0) end
+    assert(sets==((case=='fallback' or case=='refused') and 1 or 0))
+    assert(pose:stop() and body.destroyed and body.query==0 and not pose:enablePoleHits())
+    assert(not actor.Mesh.query and not actor.Mesh.LeaderPoseComponent)
+end
+
 local HUN_PAIRS=require('hun_execution_pairs')
 local function weaponPairCase(targetSkeleton,isHun)
     local h=harness()

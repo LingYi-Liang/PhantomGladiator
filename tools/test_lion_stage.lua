@@ -39,7 +39,7 @@ local function harness()
         h.builds=h.builds+1
     end})
     function h:makeArea(owner,native)
-        local area=object({outer=self.world,Owner=owner,collision=native==true,InTriggerActors={},
+        local area=object({outer=self.world,Owner=owner,collision=native==true,bEnabled=true,InTriggerActors={},
             ActivatedLinks={},DeactivatedLinks={},ActivatedPoles={},DeactivatedPoles={}})
         area.SetActorEnableCollision=function(self,on)
             if on then
@@ -164,3 +164,85 @@ for _,foreignField in ipairs({'pole','link-endpoint','link'})do
     h.time=6;h.stage:tick()
     assert(clean.gone and area.gone and not a.gone and not link.gone)
 end
+
+local function reusedRegistration()
+    local h=harness()
+    local area=h:makeArea(nil,true)
+    local enterCalls=0
+    local enter=area.TryUpdateActorInTriggerState
+    area.TryUpdateActorInTriggerState=function(self,actor,on)
+        enterCalls=enterCalls+1;enter(self,actor,on)
+    end
+    area.InTriggerActors={h.player}
+    assert(h.stage:prepare(h.boss,bossPath,h.world))
+    assert(enterCalls==1 and #area.InTriggerActors==2 and area.InTriggerActors[2]==h.boss,
+        'native overlap needs registration of the missing boss only')
+    assert(h.stage:prepare(h.boss,bossPath,h.world) and enterCalls==1)
+    h.stage:releaseActor(h.boss)
+    assert(not area.gone and not area.deactivated and area.collision)
+    local shared=harness()
+    assert(shared.stage:prepare(shared.boss,bossPath,shared.world))
+    local another=object({outer=shared.world,hp=100,IsOverlappingActor=shared.boss.IsOverlappingActor})
+    assert(shared.stage:prepare(another,bossPath,shared.world))
+    assert(shared.areas[1].InTriggerActors[3]==another,'shared area missed the second boss')
+    shared.stage:releaseActor(shared.boss)
+    assert(shared.areas[1].collision,'second registered boss still uses the private area')
+end
+
+local function declinedRegistration()
+    local h=harness()
+    local area=h:makeArea(nil,true)
+    local calls=0
+    area.TryUpdateActorInTriggerState=function()calls=calls+1 end
+    assert(not h.stage:prepare(h.boss,bossPath,h.world) and calls==1 and not area.gone,
+        'entry that did not register must not count')
+    area.InTriggerActors=nil
+    assert(not h.stage:prepare(h.boss,bossPath,h.world) and calls==1,
+        'do not send an extra native enter on unreadable registration')
+    area.InTriggerActors={};area.bEnabled=false
+    assert(not h.stage:prepare(h.boss,bossPath,h.world) and calls==1,
+        'leave a map trigger explicitly disabled by its owner alone')
+end
+
+local function retriedLinkCleanup()
+    local h=harness()
+    assert(h.stage:prepare(h.boss,bossPath,h.world))
+    local area=h.areas[1];local pole=object({outer=h.world,Area=area})
+    local link=object({outer=h.world,LinkedPoleA=pole,LinkedPoleB=pole})
+    local attempts=0
+    link.K2_DestroyActor=function(self)
+        attempts=attempts+1
+        if attempts==2 then self.gone=true end
+    end
+    area.ActivatedPoles={pole};area.ActivatedLinks={link}
+    h.stage:releaseActor(h.boss);h.time=5
+    h.stage:tick()
+    assert(attempts==1 and not pole.gone and not area.gone,'keep ownership evidence for a pending link')
+    h.stage:tick()
+    assert(attempts==2 and link.gone and pole.gone and area.gone and h.stage:count()==0)
+end
+
+local function transferredDuringFade()
+    local h=harness()
+    assert(h.stage:prepare(h.boss,bossPath,h.world))
+    local area=h.areas[1]
+    local newArea=h:makeArea(nil,true)
+    local oldPole=object({outer=h.world,Area=area})
+    local transferred=object({outer=h.world,Area=area})
+    local mixed=object({outer=h.world,LinkedPoleA=transferred,LinkedPoleB=oldPole})
+    local ownLink=object({outer=h.world,LinkedPoleA=oldPole,LinkedPoleB=oldPole})
+    area.ActivatedPoles={oldPole,transferred}
+    area.ActivatedLinks={ownLink,mixed}
+    h.stage:releaseActor(h.boss)
+    transferred.Area=newArea
+    h.time=5;h.stage:tick()
+    assert(not transferred.gone and not mixed.gone,'fade cleanup destroyed a new area pole or link')
+    assert(oldPole.gone and ownLink.gone and area.gone and h.stage:count()==0)
+    assert(newArea.collision and not newArea.deactivated)
+end
+
+reusedRegistration()
+declinedRegistration()
+retriedLinkCleanup()
+transferredDuringFade()
+print('lion_stage: PASS (verified registration on reuse; disabled/unknown/failed entry; post-fade ownership)')

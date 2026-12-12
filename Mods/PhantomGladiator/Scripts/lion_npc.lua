@@ -8,7 +8,7 @@ local PROTECTED={'CharacterState.Unselectable.Force.Perform','CharacterState.Sta
 local BUSY={'Ability.Action','CharacterState.InLevelSequence','CharacterState.Stand.Break',
     'CharacterState.Hitreact.State.Lying','AI.DisableCombatAI'}
 local POLE_TOP=500.126801 -- the native wood mesh's local upper bound
-local RETRY,SETTLE=5,0.4
+local RETRY,SETTLE,HANDOFF=5,0.4,4
 local MOTION_WARP='/Script/MotionWarping.MotionWarpingComponent'
 local FIRST_START,FIRST_LAND=0.235649,1.044753
 local JUMP_START,JUMP_LAND=0.513629,1.249791
@@ -57,14 +57,30 @@ function LionNPC.new(options)
     local retryAt,waiting,failedFor={},{},{}
     local currentWorld,poleClass
     local function say(text)options.log('[LionNPC] '..text)end
+    local function arenaSource(source)
+        return source and source.field==false and (source.team=='red' or source.team=='blue')
+    end
+    local function arenaPole(seat)
+        return arenaSource(seat.source) and seat.confirmed and seat.duelHadSupport
+    end
+    local function stopLandedShot(seat,discard)
+        local watch=seat.landedShot
+        if not watch then return end
+        seat.landedShot=nil
+        if watch.handle then pcall(cancel,watch.handle) end
+        if discard and seat.combat and seat.combat.volley==watch.volley and watch.volley.at==watch.due then
+            watch.volley.at=nil
+        end
+    end
     local function gone(actor)
         return not U.valid(actor) or options.isDestroying(actor)==true
     end
-    local function alive(actor)
+    local function life(actor)
         if gone(actor) then return false end
         local hp=options.hp(actor)
-        return type(hp)=='number' and hp>0
+        if type(hp)=='number' and math.abs(hp)<math.huge then return hp>0 end
     end
+    local function alive(actor)return life(actor)==true end
     local function location(actor)
         return not gone(actor) and vector(options.location(actor)) or nil
     end
@@ -146,6 +162,59 @@ function LionNPC.new(options)
         if under then return under,'烈焰脚下的原版桩' end
         return nil,'烈焰身边的桩顶未读回'
     end
+    local function areaTops(area,world)
+        local tops,seen={},{}
+        for _,field in ipairs({'ActivatedPoles','DeactivatedPoles'})do
+            local poles=U.array(U.field(area,field))
+            if not poles then return end
+            for _,pole in ipairs(poles)do
+                local key=U.key(pole)
+                if key and not seen[key] and not gone(pole) and U.inWorld(pole,world) and same(U.field(pole,'Area'),area) then
+                    local mesh=U.field(pole,'SM_WoodPost_001')
+                    local active=field=='ActivatedPoles' and U.field(pole,'Activated')==true
+                    local solid=active
+                    if not solid then
+                        local _,mode=call(mesh,'GetCollisionEnabled')
+                        solid=mode==1 or mode==3
+                    end
+                    if solid then
+                        local _,point=call(U.field(pole,'StandPoint'),'K2_GetComponentLocation')
+                        local top=vector(point)
+                        if not top then return end
+                        do
+                            seen[key]=true
+                            local _,scale=call(mesh,'K2_GetComponentScale')
+                            scale=vector(scale)
+                            local radius=math.max(75,scale and 40*math.max(math.abs(scale.X),math.abs(scale.Y)) or 0)
+                            tops[#tops+1]={pole=pole,top=top,radius=radius,free=active and U.field(pole,'Occupied')==false}
+                        end
+                    end
+                end
+            end
+        end
+        return tops
+    end
+    local function clearsPoles(top,body,tops,occupiedOnly)
+        for _,row in ipairs(tops)do
+            if (not occupiedOnly or not row.free) and distance2(row.top,top)<(body.radius+25+row.radius)^2 then return false end
+        end
+        return true
+    end
+    local function poleSpacing(actor,body,bossBody)
+        local gap=body.radius+bossBody.radius+45
+        local range=options.range(actor)
+        return gap,type(range)=='number' and math.max(gap,math.min(range*0.65,1000)) or gap+80
+    end
+    local function clearsSeats(candidate,actor,body)
+        for _,seat in pairs(self.seats)do
+            local minimum=(body.radius+seat.body.radius+75)^2
+            if (seat.top and distance2(candidate,seat.top)<minimum)
+                or (seat.otherPole and distance2(candidate,seat.otherPole.top)<minimum)
+                or (seat.blockedTop and same(seat.actor,actor) and distance2(candidate,seat.blockedTop)<minimum)
+                or (seat.nextPole and distance2(candidate,seat.nextPole.top)<minimum) then return false end
+        end
+        return true
+    end
     local function chooseSpot(actor,carrier,source,body,anchor,retry)
         local at=location(carrier)
         local bossBody=shape(source.actor,true)
@@ -193,8 +262,61 @@ function LionNPC.new(options)
             if named and text=='Pole' then return vector(U.struct(target,'Location')) end
         end
     end
+    local function nativePlatform(pole,top,pawnChannel,now)
+        local mesh=U.field(pole,'SM_WoodPost_001')
+        local _,response=call(mesh,'GetCollisionResponseToChannel',pawnChannel)
+        local _,mode=call(mesh,'GetCollisionEnabled')
+        local _,channel=call(mesh,'GetCollisionObjectType')
+        if tonumber(response)==2 and (tonumber(mode)==1 or tonumber(mode)==3) and type(channel)=='number' then
+            return {pole=pole,mesh=mesh,top=top,poleChannel=channel,pawnChannel=pawnChannel,borrowed=true,
+                ownerKey=U.key(U.field(pole,'Owner')) or false,returned=false,createdAt=now-SETTLE,readyToCheck=true}
+        end
+    end
+    -- In the shipped execution action, only GetPlayerPawn(0) makes PlayerCanJump true.
+    -- Read the actual holder's own action output before it ends; nearby newly seen posts
+    -- are not evidence that this execution generated them.
+    local function captureExecutionPoles(pickup)
+        if pickup.field then return end
+        local montage=U.field(U.field(pickup.actor,'AbilitySystemComponent'),'LocalAnimMontageInfo')
+        local ability=U.struct(montage,'AnimatingAbility')
+        if U.kind(ability)=='FWeakObjectPtr' then
+            local ok,value=pcall(function()return ability:Get()end)
+            ability=ok and U.unwrap(value) or nil
+        end
+        if U.className(ability)~='GA_Hun_BEx_HouHouHou_01_C' then return end
+        local _,timeline=call(ability,'GetTimelineByName',name('ExecutionTimeline'))
+        for _,event in ipairs(U.array(U.field(timeline,'Actions')) or {})do
+            local action=U.struct(event,'Action')
+            if U.className(action)=='GAA_FindOrCreatePole_C' and U.field(action,'NotifyBossAfterPlayerPlan')==true
+                and same(U.field(action,'LionDanceArea'),pickup.area) then
+                local _,avatar=call(action,'GetAvatarActor')
+                if same(avatar,pickup.actor) then
+                    for _,pole in ipairs(U.array(U.field(action,'Poles')) or {})do
+                        local key=U.key(pole)
+                        local owner=U.field(pole,'Owner')
+                        if key and not pickup.prior[key] and not gone(pole) and U.inWorld(pole,pickup.world)
+                            and same(U.field(pole,'Area'),pickup.area) and U.field(pole,'Activated')==true
+                            and (not U.valid(owner) or same(owner,pickup.actor) or same(owner,pickup.area)) then
+                            pickup.ownPosts=pickup.ownPosts or {}
+                            pickup.ownPosts[key]=U.key(owner) or false
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local function canUsePost(seat,pole,merged)
+        if merged or U.field(pole,'PlayerCanJump')==true then return true end
+        local pickup,key=seat.pickup,U.key(pole)
+        if not key or not pickup or not pickup.planned or not pickup.ended or not pickup.ownPosts then return false end
+        if pickup.ownPosts[key]~=(U.key(U.field(pole,'Owner')) or false) then return false end
+        for _,other in pairs(pickups)do
+            if other~=pickup and other.ownPosts and other.ownPosts[key]~=nil then return false end
+        end
+        return true
+    end
     local function pickupPole(pickup,body,carrier,now)
-        if not pickup or not pickup.planned then return nil end
+        if not pickup or not pickup.planned or pickup.retryUntil then return nil end
         local warp=pickup.warp or poleWarp(pickup.actor)
         local at=location(carrier)
         if not warp or not at then return nil end
@@ -275,13 +397,18 @@ function LionNPC.new(options)
     function self:observeHead(actor)
         local pickup=pickups[U.key(actor)]
         if not pickup or not same(options.world(),pickup.world) then return false end
-        if (tag(actor,'CharacterState.HasTempWeapon.HouHouHouHead') or 0)>0 then pickup.headSeen=true end
+        if (tag(actor,'CharacterState.HasTempWeapon.HouHouHouHead') or 0)>0 then
+            pickup.headSeen=true
+            if combat.observeWeapon then combat:observeWeapon(pickup.weapon) end
+        end
         return pickup.headSeen==true
     end
     function self:pickupEnded(actor,completed)
         local pickup=pickups[U.key(actor)]
         if not pickup then return end
+        captureExecutionPoles(pickup)
         pickup.ended=options.now()
+        if pickup.ended then pickup.handoffUntil=pickup.ended+HANDOFF end
         pickup.planned=completed==true and self:observeHead(actor) and options.challenge:award(pickup.ticket,actor,pickup.source,true)
         if pickup.field then say('地图原版处决及狮头归属读回='..tostring(pickup.planned==true)..' actor='..pickup.key) end
         pickup.cancelled=not pickup.planned
@@ -290,6 +417,7 @@ function LionNPC.new(options)
         if pickup.cancelled and not (seat and seat.pickup==pickup) and combat:restoreWeapon(pickup.weapon) then pickups[pickup.key]=nil end
     end
     local function stopFlight(seat)
+        stopLandedShot(seat,true)
         local flight=seat.flight
         if flight and flight.handle then
             pcall(cancel,flight.handle)
@@ -403,11 +531,27 @@ function LionNPC.new(options)
         local after=location(actor)
         return ok and result==true and after and distance2(after,destination)<=25^2 and math.abs(after.Z-destination.Z)<=25
     end
+    local function nativeLease(seat,pole)
+        if seat.borrowed and same(seat.pole,pole) then return seat end
+        local nextPole,previous=seat.nextPole,seat.otherPole
+        if nextPole and nextPole.borrowed and same(nextPole.pole,pole) then return nextPole end
+        if previous and previous.borrowed and same(previous.pole,pole) then return previous end
+    end
+    local function reassigned(seat,pole)
+        local area=U.field(pole,'Area')
+        local owner=U.field(pole,'Owner')
+        if U.valid(area) and not same(area,seat.area) then return true end
+        local lease=nativeLease(seat,pole)
+        if lease then return (U.key(owner) or false)~=lease.ownerKey end
+        return U.valid(owner) and not same(owner,seat.carrier)
+    end
     local function removePole(seat,pole)
-        if gone(pole) or not U.inWorld(pole,seat.world) then return true end
-        if same(pole,seat.borrowedPole) then
-            if not same(U.field(pole,'Area'),seat.area) or U.field(pole,'Occupied')==false then return true end
-            return write(pole,'Occupied',false)
+        if gone(pole) or not U.inWorld(pole,seat.world) or reassigned(seat,pole) then return true end
+        local lease=nativeLease(seat,pole)
+        if lease then
+            if lease.returned or not same(U.field(pole,'Area'),seat.area) then return true end
+            lease.returned=U.field(pole,'Occupied')==false or write(pole,'Occupied',false)
+            return lease.returned
         end
         if not gone(seat.area) and U.inWorld(seat.area,seat.world) then
             if not call(seat.area,'UnregisterPole',pole) then return false end
@@ -416,7 +560,14 @@ function LionNPC.new(options)
         call(pole,'K2_DestroyActor')
         return gone(pole)
     end
-    local function release(seat,why)
+    local function finishPickup(pickup)
+        if not combat:restoreWeapon(pickup.weapon) then return false end
+        if options.challenge.retireHead then options.challenge:retireHead(pickup.ticket) end
+        if options.challenge.cancelTicket then options.challenge:cancelTicket(pickup.ticket) end
+        if pickups[pickup.key]==pickup then pickups[pickup.key]=nil end
+        return true
+    end
+    local function release(seat,why,keepPickup)
         stopFlight(seat)
         -- A map transition invalidates the whole old world. Never call its actors again.
         if not same(currentWorld,seat.world) or not same(options.world(),seat.world) then return true end
@@ -427,7 +578,15 @@ function LionNPC.new(options)
         if seat.moved and carrierHere and alive(seat.carrier) then
             local at=location(seat.carrier)
             local body=seat.body
-            local ground=at and options.ground(seat.world,at.X,at.Y,at.Z-body.half,0)
+            local ignored
+            if arenaPole(seat) then
+                ignored={seat.carrier,seat.area}
+                if not same(seat.actor,seat.carrier) then ignored[#ignored+1]=seat.actor end
+                for _,platform in pairs({seat,seat.otherPole,seat.nextPole})do
+                    if not gone(platform.pole) then ignored[#ignored+1]=platform.pole end
+                end
+            end
+            local ground=at and options.ground(seat.world,at.X,at.Y,at.Z-body.half,0,ignored)
             local dest=type(ground)=='number' and {X=at.X,Y=at.Y,Z=ground+body.half+3} or seat.original
             local rotation=rotationOf(seat.carrier) or seat.rotation
             if not teleport(seat.carrier,dest,rotation)
@@ -435,16 +594,24 @@ function LionNPC.new(options)
                 wait(seat.actor,'下桩位置尚未读回')
                 return false
             end
+            if seat.groundExitEligible then
+                local landed=location(seat.carrier)
+                if landed then
+                    local floor=options.ground(seat.world,landed.X,landed.Y,landed.Z-body.half+35,0,ignored)
+                    local feet=landed.Z-body.half
+                    local clearOfPost=distance2(landed,seat.top)>(body.radius+35)^2 or math.abs(feet-seat.top.Z)>40
+                    seat.returnedGround=type(floor)=='number' and math.abs(feet-floor)<=30 and clearOfPost
+                end
+            end
             seat.moved=false
             returned=true
         end
         if carrierHere and not gone(seat.carrier) and not restoreFields(seat) then return false end
-        if seat.pickup and not combat:restoreWeapon(seat.pickup.weapon) then return false end
         if combat and not combat:release(seat) then return false end
+        if seat.pickup and not keepPickup and not finishPickup(seat.pickup) then return false end
         if seat.nextPole and not removePole(seat,seat.nextPole.pole) then return false end
         if seat.otherPole and not removePole(seat,seat.otherPole.pole) then return false end
         if not removePole(seat,seat.pole) then return false end
-        if seat.pickup then pickups[seat.pickup.key]=nil end
         say('下桩与独立桩清理 actor='..seat.key..' 原因='..why..' 返地读回='..tostring(returned)..' 属性/桩移除读回=true')
         return true
     end
@@ -456,7 +623,7 @@ function LionNPC.new(options)
         local transform={Translation={X=top.X,Y=top.Y,Z=top.Z-POLE_TOP},Rotation={X=0,Y=0,Z=0,W=1},Scale3D={X=scale,Y=scale,Z=1}}
         local began,pole=call(statics,'BeginDeferredActorSpawnFromClass',currentWorld,cls,transform,1,carrier,1)
         if not began or gone(pole) then return nil end
-        local platform={pole=pole,top=top,createdAt=now}
+        local platform={pole=pole,top=top,createdAt=now,borrowed=false,ownerKey=false,returned=false}
         local configured=write(pole,'Occupied',true) and write(pole,'PlayerCanJump',false) and write(pole,'CanCreateLink',false)
         local finished=configured and U.valid(cls) and U.valid(currentWorld)
             and call(statics,'FinishSpawningActor',pole,transform,1)
@@ -477,10 +644,11 @@ function LionNPC.new(options)
         return platform
     end
     local function validatePole(seat,platform)
-        if not platform.readyToCheck or gone(seat.area) or gone(platform.pole) then return false end
+        if not platform.readyToCheck or platform.returned or gone(seat.area) or gone(platform.pole) then return false end
         local pole=platform.pole
+        if reassigned(seat,pole) then return false end
         local _,overlap=call(pole,'IsOverlappingActor',seat.area)
-        if overlap==true and not contains(U.field(seat.area,'ActivatedPoles'),pole) then
+        if (not platform.borrowed or not arenaPole(seat)) and overlap==true and not contains(U.field(seat.area,'ActivatedPoles'),pole) then
             call(seat.area,'ReceiveActorBeginOverlap',pole)
         end
         local ok,point=call(U.field(pole,'StandPoint'),'K2_GetComponentLocation')
@@ -510,6 +678,8 @@ function LionNPC.new(options)
         end
         local pickup=pickups[U.key(actor)]
         if pickup and (not same(pickup.source,source.actor) or not same(pickup.area,source.area)) then pickup=nil end
+        if pickup and pickup.retryUntil and (now>pickup.retryUntil or not same(pickup.retryCarrier,carrier)
+            or (tag(actor,'CharacterState.HasTempWeapon.HouHouHouHead') or 0)<=0) then return end
         if not pickup and not options.challenge:holdsHead(actor,source.actor) then return end
         if pickup and not pickup.planned then return wait(actor,'等待原版狮头桩升起') end
         local platform=pickupPole(pickup,body,carrier,now)
@@ -519,7 +689,8 @@ function LionNPC.new(options)
             local anchor
             anchor,anchorRead=sourceAnchor(source)
             if not anchor then return wait(actor,anchorRead) end
-            top=chooseSpot(actor,carrier,source,body,anchor,source.retries and source.retries[U.key(actor)])
+            local retry=pickup and pickup.retries or source.retries and source.retries[U.key(actor)]
+            top=chooseSpot(actor,carrier,source,body,anchor,retry)
         end
         local original=location(carrier)
         local rotation=rotationOf(carrier)
@@ -527,10 +698,11 @@ function LionNPC.new(options)
         local seat={actor=actor,carrier=carrier,key=key,source=source,area=source.area,world=currentWorld,
             body=body,original=original,rotation=rotation,pickup=pickup}
         if platform then
-            seat.borrowedPole=platform.pole
+            platform.borrowed=true;platform.ownerKey=U.key(U.field(platform.pole,'Owner')) or false
             platform.readyToCheck=write(platform.pole,'Occupied',true)
         else platform=spawnPole(seat,top,now) end
         if not platform then return wait(actor,'独立桩生成未读回') end
+        if pickup then pickup.retryUntil,pickup.retryCarrier=nil,nil end
         for field,value in pairs(platform)do seat[field]=value end
         self.seats[key]=seat
         seat.failed=not seat.readyToCheck
@@ -539,6 +711,7 @@ function LionNPC.new(options)
     function self:pickupReady(actor)
         local pickup=pickups[U.key(actor)]
         if not pickup then return false end
+        captureExecutionPoles(pickup)
         pickup.warp=pickup.warp or poleWarp(actor)
         local now=options.now()
         if type(now)~='number' or not same(currentWorld,pickup.world)
@@ -607,7 +780,7 @@ function LionNPC.new(options)
         local at=location(seat.carrier)
         local inPlace=at and distance2(at,platform.top)<(seat.body.radius+35)^2
             and math.abs(at.Z-platform.top.Z-seat.body.half)<40
-        if not physical and inPlace and (mode==1 or mode==2) then
+        if not physical and inPlace and (mode==1 or mode==2 or mode==0 or mode==5) then
             local floor={}
             local read=call(seat.body.movement,'K2_FindFloor',at,floor)
             local walkable=U.struct(floor,'bWalkableFloor')
@@ -621,15 +794,58 @@ function LionNPC.new(options)
         local stationary=(seat.body.mode==0 or seat.body.mode==5) and mode==seat.body.mode and inPlace
         return inPlace and (physical or stationary),physical,inPlace,mode
     end
+    -- Movement stops at landing. Only a still-pending second shot needs a final
+    -- game-clock wake, even if the normal support tick has not yet advanced.
+    local function watchSecondShot(seat,platform,arrived,flight)
+        local control=seat.combat
+        local volley=control and control.volley
+        if not flight.handle or not arenaPole(seat) or not combat or not combat.travel or not volley or not volley.extra
+            or type(volley.at)~='number' or type(volley.finish)~='number' or volley.at>volley.finish
+            or volley.at<arrived or volley.finish<=arrived then return end
+        local watch={flight=flight,volley=volley,due=volley.at,last=arrived,stalled=0}
+        seat.landedShot=watch
+        local function check()
+            if seat.landedShot~=watch then return end
+            local time=options.now()
+            if self.seats[seat.key]~=seat or seat.combat~=control or control.volley~=volley or volley.at~=watch.due then
+                stopLandedShot(seat,false);return
+            end
+            if type(time)~='number' or time<watch.last or time>volley.finish or seat.failed or seat.releasing
+                or not same(options.world(),seat.world) then stopLandedShot(seat,true);return end
+            if paused() then stopLandedShot(seat,false);return end
+            watch.stalled=time==watch.last and watch.stalled+1 or 0;watch.last=time
+            if watch.stalled>60 then stopLandedShot(seat,false);return end
+            if time<watch.due then return end
+            local here=seat.flight and seat.flight.arrived and seat.flight.platform==platform
+                or not seat.flight and same(seat.pole,platform.pole)
+            local _,physical,inPlace=supported(seat,platform)
+            if here and physical and inPlace and self.sources[U.key(seat.source.actor)]==seat.source
+                and not gone(platform.pole) and U.inWorld(platform.pole,seat.world)
+                and U.field(platform.pole,'Activated')==true and same(U.field(platform.pole,'Area'),seat.area)
+                and alive(seat.carrier) and alive(seat.actor) and alive(seat.source.actor)
+                and (tag(seat.source.actor,ON_POLE) or 0)>0 and clearTags(seat.source.actor,PROTECTED)
+                and not (combat.react and combat:react(seat,time)) then
+                combat:travel(seat,time)
+            end
+            stopLandedShot(seat,true)
+        end
+        watch.check,watch.handle=check,flight.handle
+        flight.handle=nil
+        return true
+    end
+
     local function verifySeat(seat,now)
         local ready,physical,inPlace,mode=supported(seat,seat)
         if ready then
+            if physical and arenaSource(seat.source) then seat.duelHadSupport=true end
             seat.lostAt=nil
             if not seat.confirmed then
                 seat.confirmed=true
                 say('NPC上桩确认 actor='..seat.key..' 物理基底='..tostring(physical)..' 原移动模式='..seat.body.mode..' 当前='..tostring(mode))
             end
-            if not seat.source.resumed and now>=(seat.source.resumeAt or 0) then
+            local canResume=true
+            if physical and combat and combat.confirmLanding then canResume=combat:confirmLanding(seat,now) end
+            if canResume and not seat.source.resumed and now>=(seat.source.resumeAt or 0) then
                 seat.source.resumeAt=now+1
                 local library=options.library()
                 if U.valid(library) and U.valid(seat.area) and alive(seat.carrier) then
@@ -648,7 +864,10 @@ function LionNPC.new(options)
         seat.lostAt=seat.lostAt or now
         if now-seat.lostAt>1 then
             -- Allow native knockback to land normally. Restore the weapon when leaving.
-            if seat.confirmed and not inPlace then seat.moved=false end
+            if seat.confirmed and (inPlace==false or (inPlace==true and not physical and mode==3)) then
+                seat.moved=false
+                if seat.duelHadSupport then seat.knockedOff=true;seat.exitReason='support_lost' end
+            end
             seat.failed=true
             wait(seat.actor,'脚下支撑已离开')
         end
@@ -669,7 +888,9 @@ function LionNPC.new(options)
             return false
         end
         local first=not seat.confirmed
-        if combat and not returning and not combat:beginHop(seat,first) then return false end
+        stopLandedShot(seat,true)
+        local mode=(first or (not returning and seat.hopMode=='dash')) and 'dash' or 'move'
+        if combat and not returning and not combat:beginHop(seat,first,mode,now) then return false end
         if not restoreFlightCollision(seat.flight) then return false end
         local flight={platform=platform,returning=returning,started=now,first=first,
             capsule=seat.body.capsule,ignored={},additionalIgnores=0}
@@ -686,7 +907,7 @@ function LionNPC.new(options)
         local lift=math.max(120,math.abs(dz)*0.42+75)
         local clearance=35
         local takeoff,arrival=JUMP_START,JUMP_LAND
-        if first then takeoff,arrival=FIRST_START,FIRST_LAND end
+        if mode=='dash' then takeoff,arrival=FIRST_START,FIRST_LAND end
         local landMode=seat.body.mode==2 and 1 or seat.body.mode
         call(movement,'StopMovementImmediately')
         call(movement,'SetMovementMode',5,0)
@@ -734,7 +955,11 @@ function LionNPC.new(options)
             local component=hitComponent(hit)
             local _,full=call(component,'GetFullName')
             local ownerOK,owner=call(component,'GetOwner')
-            if flight.first and ownerOK and U.inWorld(owner,seat.world) then
+            if flight.first and not U.valid(component) and seat.pickup and seat.pickup.planned and seat.pickup.ended then
+                -- A blocked sweep can omit its component. Use the same bounded
+                -- retry as a known obstruction, without ignoring the blocker.
+                seat.retryFirst=true
+            elseif flight.first and ownerOK and U.inWorld(owner,seat.world) then
                 seat.retryFirst=stageHit(seat,component) or same(component,U.field(owner,'CapsuleComponent')) and U.npcPath(owner)
                     or same(U.field(owner,'Area'),seat.area) and same(component,U.field(owner,'SM_WoodPost_001'))
             end
@@ -746,21 +971,32 @@ function LionNPC.new(options)
             if landMode~=5 then call(movement,'SetMovementMode',landMode,0) end
             if tonumber((U.field(movement,'MovementMode')))~=landMode then fail('落脚移动模式未读回');return end
             flight.arrived=time
-            stopFlight(seat)
+            if first or returning or not watchSecondShot(seat,platform,time,flight) then stopFlight(seat) end
         end
         local function step()
+            local watch=seat.landedShot
+            if watch and watch.flight==flight then
+                if not pcall(watch.check) and seat.landedShot==watch then stopLandedShot(seat,true) end
+                return
+            end
             if self.seats[seat.key]~=seat or seat.flight~=flight or flight.error or flight.arrived then return end
             if not same(options.world(),seat.world) then fail('跳跃世界变更');return end
             if paused() then return end
-            if not alive(actor) or not alive(seat.source.actor)
+            local carrierLive,bossLive=life(actor),life(seat.source.actor)
+            if carrierLive==false or bossLive==false
                 or (tag(seat.source.actor,ON_POLE) or 0)<=0 or not clearTags(seat.source.actor,PROTECTED)
                 or gone(platform.pole) or U.field(platform.pole,'Activated')~=true
                 or not same(U.field(actor,'CharacterMovement'),movement) then fail('角色、场地或桩状态变化');return end
+            if not carrierLive or not bossLive then
+                if seat.pickup and options.challenge:headReadPending(seat.actor,seat.source.actor) then return end
+                fail('跳跃生命状态未读回');return
+            end
             if tonumber((U.field(movement,'MovementMode')))~=5 then fail('原生动作接管了移动');return end
             local time=options.now()
             if type(time)~='number' then fail('跳跃时钟未读回');return end
             local elapsed=time-flight.started
             if elapsed>3.5 then fail('跳跃动画没有推进');return end
+            if arenaPole(seat) and not returning and not first and combat and combat.travel then combat:travel(seat,time) end
             local angle={Pitch=rotation.Pitch,Yaw=rotation.Yaw+turn*math.min(1,elapsed/takeoff),Roll=rotation.Roll}
             if flight.descending then
                 local alpha=math.min(1,(time-flight.descending)/0.13)
@@ -807,11 +1043,13 @@ function LionNPC.new(options)
 
     local function finishFlight(seat,now)
         local flight=seat.flight
-        local landed=flight.arrived and supported(seat,flight.platform)
+        local landed,physical
+        if flight.arrived then landed,physical=supported(seat,flight.platform) end
         if landed then
             if flight.platform~=seat then
                 local old={pole=seat.pole,mesh=seat.mesh,top=seat.top,createdAt=seat.createdAt,
-                    poleChannel=seat.poleChannel,pawnChannel=seat.pawnChannel,readyToCheck=seat.readyToCheck}
+                    poleChannel=seat.poleChannel,pawnChannel=seat.pawnChannel,readyToCheck=seat.readyToCheck,
+                    borrowed=seat.borrowed,ownerKey=seat.ownerKey,returned=seat.returned}
                 for field,value in pairs(flight.platform)do seat[field]=value end
                 seat.otherPole=old
             elseif flight.returning and seat.nextPole then
@@ -823,7 +1061,7 @@ function LionNPC.new(options)
             seat.lostAt=nil
             if combat and not combat:endHop(seat,now) then seat.failed=true;return end
             local label=flight.returning and '已回上一根桩' or (flight.first and '首次落桩' or '跨桩落脚')
-            say(label..' actor='..seat.key..' 桩上支撑读回=true')
+            say(label..' actor='..seat.key..' 桩上支撑读回='..tostring(physical))
             return
         end
         if not flight.error and (not flight.arrived or now-flight.arrived<=1.25) then return end
@@ -837,9 +1075,19 @@ function LionNPC.new(options)
         seat.failed=true
     end
 
-    local function hop(seat,now)
+    local function hop(seat,now,alreadyChecked)
         local platform=seat.nextPole
-        if now-platform.createdAt<SETTLE or not idle(seat.actor) or not idle(seat.carrier) then return end
+        if arenaPole(seat) and not alreadyChecked and combat.react then
+            local reaction=combat:react(seat,now)
+            if reaction=='hit' or reaction=='break' or reaction=='exit' then
+                if not removePole(seat,platform.pole) then seat.failed=true;return end
+                if seat.otherPole==platform then seat.otherPole=nil end
+                seat.nextPole=nil;seat.hopMode=nil
+                return
+            end
+        end
+        local waitForSettle=not arenaPole(seat) or not platform.borrowed
+        if (waitForSettle and now<platform.createdAt+SETTLE) or not idle(seat.actor) or not idle(seat.carrier) then return end
         if combat:held(seat) and beginFlight(seat,platform,now,false) then return end
         if seat.flight then seat.failed=true;return end
         if not removePole(seat,platform.pole) then seat.failed=true;return end
@@ -849,43 +1097,189 @@ function LionNPC.new(options)
         say('取消换桩 actor='..seat.key..' 起跳准备未读回，继续当前桩')
     end
 
+    -- Evaluate the area's registered tops once per hop. Native platforms keep their original
+    -- collision and lifetime. Only reserve one after confirming its material support and ownership.
+    local function relayInside(seat,top)
+        local _,inside=call(seat.area,'CheckIfPointLiesInsideArea',top)
+        if inside==true then return true end
+        -- A runtime-owned volume has one cooked query box without a baked map spline.
+        local owner=U.field(seat.area,'Owner')
+        if not same(owner,seat.source.actor) and not self.sources[U.key(owner)] then return false end
+        local comp=U.field(seat.area,'DynamicMeshComponent')
+        local _,area=call(comp,'GetOwner')
+        if not same(area,seat.area) then return false end
+        local boxes=U.array(U.struct(U.field(U.field(comp,'MeshBodySetup'),'AggGeom'),'BoxElems'))
+        if not boxes or #boxes~=1 then return false end
+        local _,distance=call(comp,'GetClosestPointOnCollision',top,{},name('None'))
+        return distance==0
+    end
+
+    local function planHop(seat,anchor,now,mode)
+        local at,bossAt=location(seat.carrier),location(seat.source.actor)
+        local bossBody=shape(seat.source.actor,true)
+        if not at or not bossAt or not bossBody then return nil,nil,'位置或体型未读回' end
+        local gap,reach=poleSpacing(seat.actor,seat.body,bossBody)
+        local distance=math.sqrt(distance2(at,anchor))
+        local far=distance>1300+reach or math.abs(anchor.Z-seat.top.Z)>850
+        local tops=areaTops(seat.area,seat.world)
+        if not tops then return nil,nil,'本区桩清单未读回' end
+        local function clear(top,occupiedOnly)
+            return distance2(top,bossAt)>=gap^2 and clearsSeats(top,seat.actor,seat.body)
+                and clearsPoles(top,seat.body,tops,occupiedOnly)
+        end
+        local dash=mode=='dash'
+        local localRange=dash and 500 or 350
+        local merged=U.field(seat.area,'EncounterPolePoolsMerged')==true
+        local heading=math.atan(anchor.Y-at.Y,anchor.X-at.X)
+        local direction=heading
+        if dash or distance<=reach+100 then direction=heading+math.pi/2 end
+        local dx,dy=math.cos(direction),math.sin(direction)
+        local close,byKey,farther={},{}
+        local count,bestScore=0,nil
+        for _,row in ipairs(tops)do
+            local pole,top=row.pole,row.top
+            local allowed=canUsePost(seat,pole,merged)
+            if row.free and allowed and reachable(at,top,seat.body) and clear(top,true) then
+                local cabbage=U.field(pole,'CabbageActivated')==true
+                local length=math.sqrt(distance2(at,top))
+                local progress=distance-math.sqrt(distance2(top,anchor))
+                local platform=nativePlatform(pole,top,seat.pawnChannel,now)
+                if platform and platform.poleChannel==seat.poleChannel then
+                    count=count+1
+                    if length>1 and length<=(cabbage and 500 or localRange) then
+                        close[#close+1]=pole
+                        byKey[U.key(pole)]=platform
+                    elseif far and progress>100 and (not bestScore or progress>bestScore) then
+                        farther,bestScore=platform,progress
+                    end
+                end
+            end
+        end
+        local function directional(x,y)
+            if #close==0 then return end
+            local library=options.library()
+            local ok,pick=call(library,'PickPoleJumpTarget',at,{X=x,Y=y,Z=0},90,localRange,true,close,dash,500)
+            if ok then return byKey[U.key(pick)] end
+            -- Older bindings can lack the array call. Preserve the range, direction and
+            -- near/far preference with the already validated candidates.
+            local selected,bestLength
+            for _,pole in ipairs(close)do
+                local p=byKey[U.key(pole)]
+                local vx,vy=p.top.X-at.X,p.top.Y-at.Y
+                local len=math.sqrt(vx*vx+vy*vy)
+                if vx*x+vy*y>=len*.70710678 and (not bestLength or
+                    (dash and len>bestLength) or (not dash and len<bestLength)) then selected,bestLength=p,len end
+            end
+            return selected
+        end
+        local best=directional(dx,dy)
+        if not best and (dash or distance<=reach+100) then best=directional(-dx,-dy) end
+        local distanceText=string.format(' 双方=%.1fm 原版候选=%d/%d',math.sqrt(distance2(at,bossAt))/100,count,#tops)
+        if best then return best,nil,'原版桩'..distanceText end
+        if far and farther then return farther,nil,'原版中继桩'..distanceText end
+        if not far then
+            local previous=seat.otherPole
+            if previous and validatePole(seat,previous) and reachable(at,previous.top,seat.body)
+                and (not previous.borrowed or canUsePost(seat,previous.pole,merged))
+                and distance2(at,previous.top)<=localRange^2 and distance2(previous.top,bossAt)>=gap^2 then
+                return previous,nil,'近距换回已确认桩'..distanceText
+            end
+            -- A rejected native pole remains occupied space even when its pool is locked.
+            for _,turn in ipairs({0,45,-45,90,-90,180})do
+                local angle=direction+math.rad(turn)
+                local step=dash and 450 or 280
+                local top={X=at.X+math.cos(angle)*step,Y=at.Y+math.sin(angle)*step,Z=seat.top.Z}
+                if reachable(at,top,seat.body) and clear(top,false) and relayInside(seat,top) then
+                    return nil,top,'近距独立桩'..distanceText
+                end
+            end
+            return nil,nil,'无可用近距落点'..distanceText
+        end
+        -- Advance from the current supported pole, not from the boss. Keep individual
+        -- steps inside the native jump envelope, including the height of the landing.
+        for _,step in ipairs({1100,800,500})do
+            for _,turn in ipairs({0,30,-30,55,-55})do
+                local angle=heading+math.rad(turn)
+                local travel=math.min(step,math.max(0,distance-gap))
+                local z=seat.top.Z+math.max(-650,math.min(650,(anchor.Z-seat.top.Z)*travel/math.max(distance,1)))
+                local top={X=at.X+math.cos(angle)*travel,Y=at.Y+math.sin(angle)*travel,Z=z}
+                if reachable(at,top,seat.body) and math.sqrt(distance2(top,anchor))<distance-100 and clear(top,false) then
+                    if relayInside(seat,top) then return nil,top,'分段独立桩'..distanceText end
+                end
+            end
+        end
+        return nil,nil,'没有已确认在本区的可达中继点'..distanceText
+    end
+
     local function fight(seat,now)
         if not combat then return end
         if not seat.combat and not combat:arm(seat,now) then seat.failed=true;return end
-        local ok,wantsHop=combat:tick(seat,now,idle(seat.actor) and idle(seat.carrier))
+        local ok,wantsHop,mode=combat:tick(seat,now,idle(seat.actor) and idle(seat.carrier))
         if not ok then seat.failed=true;return end
         if not wantsHop then return end
-        if seat.otherPole and validatePole(seat,seat.otherPole) then
-            seat.nextPole=seat.otherPole
+        if not arenaPole(seat) then
+            if seat.otherPole and validatePole(seat,seat.otherPole) then
+                seat.nextPole=seat.otherPole
+                return
+            end
+            if seat.otherPole and not removePole(seat,seat.otherPole.pole) then seat.failed=true;return end
+            seat.otherPole=nil
+            local anchor,anchorRead=sourceAnchor(seat.source)
+            local top=anchor and chooseSpot(seat.actor,seat.carrier,seat.source,seat.body,anchor)
+            if top and distance2(top,seat.top)<=1300^2 then seat.nextPole=spawnPole(seat,top,now) end
+            if not seat.nextPole then
+                local why=not anchor and anchorRead or not top and '没有满足体型间距的候选点'
+                    or distance2(top,seat.top)>1300^2 and '目标桩超过跳跃范围' or '独立桩生成未读回'
+                say('本轮换桩未开始 actor='..seat.key..' 原因='..tostring(why)
+                    ..' 烈焰移动模式='..tostring(U.field(U.field(seat.source.actor,'CharacterMovement'),'MovementMode')))
+            end
+            if not seat.nextPole and not combat:endHop(seat,now) then seat.failed=true end
             return
         end
-        if seat.otherPole and not removePole(seat,seat.otherPole.pole) then seat.failed=true;return end
-        seat.otherPole=nil
-        local anchor,anchorRead=sourceAnchor(seat.source)
-        local top=anchor and chooseSpot(seat.actor,seat.carrier,seat.source,seat.body,anchor)
-        if top and distance2(top,seat.top)<=1300^2 then seat.nextPole=spawnPole(seat,top,now) end
-        if not seat.nextPole then
-            local why=not anchor and anchorRead or not top and '没有满足体型间距的候选点'
-                or distance2(top,seat.top)>1300^2 and '目标桩超过跳跃范围' or '独立桩生成未读回'
-            say('本轮换桩未开始 actor='..seat.key..' 原因='..tostring(why)
-                ..' 烈焰移动模式='..tostring(U.field(U.field(seat.source.actor,'CharacterMovement'),'MovementMode')))
+        mode=mode=='dash' and 'dash' or 'move'
+        local anchor,why=sourceAnchor(seat.source)
+        local platform,top
+        if anchor then platform,top,why=planHop(seat,anchor,now,mode) end
+        if (platform or top) and platform~=seat.otherPole and seat.otherPole then
+            if not removePole(seat,seat.otherPole.pole) then seat.failed=true;return end
+            seat.otherPole=nil
         end
-        if not seat.nextPole and not combat:endHop(seat,now) then seat.failed=true end
+        if platform then
+            if platform==seat.otherPole then seat.nextPole=platform
+            elseif U.field(platform.pole,'Occupied')==false and (U.key(U.field(platform.pole,'Owner')) or false)==platform.ownerKey then
+                platform.readyToCheck=write(platform.pole,'Occupied',true)
+                seat.nextPole=platform
+            end
+        elseif top then
+            seat.nextPole=spawnPole(seat,top,now)
+        end
+        if seat.nextPole and U.field(seat.nextPole.pole,'CabbageActivated')==true then mode='dash' end
+        seat.hopMode=mode
+        local route=mode..'/'..tostring(why):match('^%S+')
+        if now>=(seat.nextRouteLog or 0) or seat.routeReason~=route then
+            seat.nextRouteLog=now+10;seat.routeReason=route
+            local dest=seat.nextPole and seat.nextPole.top
+            say('换桩选位 actor='..seat.key..' 动作='..mode..' '..tostring(why)..(dest and
+                string.format(' 落点=%.0f,%.0f,%.0f 本跳=%.1fm',dest.X,dest.Y,dest.Z,math.sqrt(distance2(seat.top,dest))/100)
+                or ' 本轮留桩'))
+        end
+        if seat.nextPole then hop(seat,now,true)
+        elseif not combat:endHop(seat,now) then seat.failed=true end
     end
 
     function self:stop(why,arenaOnly)
+        if options.duelExit then options.duelExit:clear(arenaOnly) end
         local complete=true
         for key,seat in pairs(self.seats)do
             if not arenaOnly or not seat.source.field then
+                seat.groundExitEligible=false
                 if release(seat,why or '停止') then self.seats[key]=nil else complete=false end
             end
         end
         for key,pickup in pairs(pickups)do
             if not arenaOnly or not pickup.field then
-                if not same(options.world(),pickup.world) or combat:restoreWeapon(pickup.weapon) then
-                    if options.challenge.cancelTicket then options.challenge:cancelTicket(pickup.ticket) end
-                    pickups[key]=nil
-                else complete=false end
+                if not same(options.world(),pickup.world) then pickups[key]=nil
+                elseif not finishPickup(pickup) then complete=false end
             end
         end
         if complete and not arenaOnly then self.sources={};retryAt={};waiting={};failedFor={} end
@@ -895,17 +1289,15 @@ function LionNPC.new(options)
         local complete=true
         for key,seat in pairs(self.seats)do
             if same(actor,seat.actor) or same(actor,seat.carrier) or same(actor,seat.source.actor) then
+                seat.groundExitEligible=false
                 -- The caller will destroy this carrier immediately after the owned state is restored.
                 if same(actor,seat.carrier) then seat.moved=false end
                 if release(seat,'角色清理') then self.seats[key]=nil else complete=false end
             end
         end
-        local pickup=pickups[U.key(actor)]
-        if pickup and same(options.world(),pickup.world) then
-            if combat:restoreWeapon(pickup.weapon) then
-                if options.challenge.cancelTicket then options.challenge:cancelTicket(pickup.ticket) end
-                pickups[pickup.key]=nil
-            else complete=false end
+        for _,pickup in pairs(pickups)do
+            if (same(actor,pickup.actor) or same(actor,pickup.source) or same(actor,pickup.retryCarrier))
+                and same(options.world(),pickup.world) and not finishPickup(pickup) then complete=false end
         end
         return complete
     end
@@ -934,6 +1326,7 @@ function LionNPC.new(options)
         local world=options.world()
         if not U.valid(world) then return end
         if currentWorld and not same(world,currentWorld) then
+            if options.duelExit then options.duelExit:clear() end
             self:silence()
             pickups={}
             self.seats={};self.sources={};retryAt={};waiting={};failedFor={}
@@ -973,6 +1366,7 @@ function LionNPC.new(options)
             end
         end
         self.sources=active
+        if options.duelExit then options.duelExit:tick(active,self.seats) end
         if not next(active) and not next(self.seats) and not next(pickups) then
             retryAt,waiting,failedFor={},{},{}
             return
@@ -985,12 +1379,15 @@ function LionNPC.new(options)
                 end
             end
         end
+        local function assignedOpponent(actor,entry)
+            if entry.team=='companion' then return fieldTargets[U.key(actor)] end
+            return options.opponent(actor)
+        end
         local function opponent(actor,entry)
             local key=U.key(actor)
-            local target
-            if entry.team=='companion' then target=fieldTargets[key] else target=options.opponent(actor) end
+            local target=assignedOpponent(actor,entry)
             local pickup=pickups[key]
-            if pickup and pickup.planned and pickup.ended and now-pickup.ended<=4
+            if pickup and pickup.planned and pickup.ended and now<=pickup.handoffUntil
                 and (not U.valid(target) or same(target,pickup.victim))
                 and active[U.key(pickup.source)] and options.challenge:holdsHead(actor,pickup.source) then
                 return pickup.source
@@ -998,24 +1395,80 @@ function LionNPC.new(options)
             return target
         end
         for key,seat in pairs(self.seats)do
-            local owner=roster[U.key(seat.actor)]
+            local actorKey=U.key(seat.actor)
+            local owner=roster[actorKey]
             local target=owner and opponent(seat.actor,owner)
             local carrier=owner and options.carrier(seat.actor)
-            if not active[U.key(seat.source.actor)] or not owner or not same(carrier,seat.carrier)
-                or (seat.pickup and seat.pickup.cancelled) or (not same(target,seat.source.actor) and not (seat.pickup and not seat.pickup.ended)) or not clearTags(seat.source.actor,PROTECTED)
-                or gone(seat.pole) or U.field(seat.pole,'Activated')~=true or not alive(seat.carrier) or seat.failed then
-                if release(seat,'阶段、目标或支撑变化') then
-                    local actorKey=U.key(seat.actor) or key
-                    self.seats[key]=nil;retryAt[actorKey]=now+RETRY
-                    if seat.failed then
-                        local source=seat.source
-                        source.retries=source.retries or {}
-                        local attempts=source.retries[actorKey] or 0
-                        if seat.retryFirst and attempts<2 then
-                            source.retries[actorKey]=attempts+1
-                            say('首跳遇阻，返地后重新选桩 actor='..actorKey..' 重试='..(attempts+1))
-                        else failedFor[actorKey]=source end
+            local source=seat.source
+            local pickup=seat.pickup
+            local pending=pickup and options.challenge.headReadPending
+                and options.challenge:headReadPending(seat.actor,source.actor)
+            local inDuel=active[U.key(source.actor)]==source and owner and same(carrier,seat.carrier)
+                and (not pickup or not pickup.cancelled and (not pickup.ended or options.challenge:holdsHead(seat.actor,source.actor)))
+                and (same(target,source.actor) or (pickup and not pickup.ended))
+                and clearTags(source.actor,PROTECTED) and alive(seat.carrier)
+            if pending and not seat.releasing then
+                -- Keep the same physical seat until the wave controller can resolve a missing HP sample.
+                self.sources[U.key(source.actor)]=source
+            elseif seat.releasing or not inDuel or gone(seat.pole) or reassigned(seat,seat.pole)
+                or U.field(seat.pole,'Activated')~=true or seat.failed then
+                local attempts=pickup and pickup.retries or source.retries and source.retries[actorKey] or 0
+                local retry=inDuel and seat.failed and seat.retryFirst and attempts<2
+                if pickup then
+                    retry=retry and pickup.planned and pickup.ended and options.challenge:holdsHead(seat.actor,source.actor)
+                        and (tag(seat.actor,'CharacterState.HasTempWeapon.HouHouHouHead') or 0)>0
+                end
+                local reason=seat.knockedOff and (seat.knockReason or seat.exitReason)
+                if gone(seat.actor) then reason='challenger_left'
+                elseif life(seat.actor)==false then reason='challenger_dead' end
+                if not reason and not inDuel and seat.duelHadSupport and not seat.flight and not seat.nextPole
+                    and same(carrier,seat.carrier) and U.inWorld(seat.carrier,seat.world) then
+                    -- A target change can coincide with a real fall and skip the normal support check.
+                    -- Missing position data or an actor still standing on the wood is insufficient.
+                    local _,physical,inPlace,mode=supported(seat,seat)
+                    if physical==false and inPlace==false and type(mode)=='number' then
+                        seat.knockedOff=true;seat.moved=false;reason='support_lost'
                     end
+                end
+                if arenaPole(seat) and options.duelExit and reason and not seat.releasing and seat.duelHadSupport and pickup and pickup.ended
+                    and pickup.planned and active[U.key(source.actor)]==source then
+                    options.duelExit:request(seat,reason,active,self.seats)
+                end
+                -- A still-live holder can be returned to the ground after losing its weapon or pole.
+                -- A previous retry, unrelated target change or manual clear cannot end the boss's native phase.
+                local sameGroundDuel=arenaPole(seat) and options.duelExit and not reason and not retry and seat.confirmed and seat.duelHadSupport
+                    and pickup and pickup.ended and pickup.headSeen and pickup.planned and not pickup.cancelled and owner
+                    and active[U.key(source.actor)]==source and same(carrier,seat.carrier) and alive(seat.actor)
+                    and alive(seat.carrier) and same(assignedOpponent(seat.actor,owner),source.actor) and clearTags(source.actor,PROTECTED)
+                if not seat.releasing then
+                    seat.groundExitEligible=sameGroundDuel and not seat.flight and not seat.nextPole
+                    seat.releaseRead=reason or (active[U.key(source.actor)]~=source and '烈焰阶段不在'
+                        or not owner and '执行者不在本场名单' or not same(carrier,seat.carrier) and '载体变更'
+                        or not same(target,source.actor) and '当前对手已变更' or seat.failed and '跳跃或支撑未确认'
+                        or '武器、保护或桩状态变更')
+                end
+                seat.releasing=true
+                if release(seat,seat.releaseRead,retry) then
+                    if sameGroundDuel and seat.groundExitEligible and seat.returnedGround and not seat.duelExitRequested then
+                        options.duelExit:request(seat,'returned_ground',active,self.seats)
+                    end
+                    self.seats[key]=nil
+                    actorKey=actorKey or key
+                    -- Recheck a verified arena head holder between native actions without extending its original retry window.
+                    retryAt[actorKey]=now+(retry and pickup and arenaSource(source) and 1.25 or RETRY)
+                    if retry then
+                        if pickup then
+                            -- Keep the retry budget on the award even across an unreadable source tick.
+                            pickup.retries=attempts+1
+                            pickup.retryUntil=now+RETRY+HANDOFF
+                            pickup.handoffUntil=pickup.retryUntil
+                            pickup.retryCarrier=carrier
+                        else
+                            source.retries=source.retries or {}
+                            source.retries[actorKey]=attempts+1
+                        end
+                        say('首跳遇阻，返地后重新选桩 actor='..actorKey..' 重试='..(attempts+1)..' 保留原版狮头='..tostring(pickup~=nil))
+                    elseif seat.failed then failedFor[actorKey]=source end
                 end
             elseif seat.flight then finishFlight(seat,now)
             elseif seat.nextPole then hop(seat,now)
@@ -1024,12 +1477,20 @@ function LionNPC.new(options)
             elseif options.challenge:holdsHead(seat.actor,seat.source.actor) then board(seat,now) end
         end
         for key,pickup in pairs(pickups)do
-            local carrier=roster[key] and options.carrier(pickup.actor)
-            local stale=not roster[key] or not active[U.key(pickup.source)]
-            if not self.seats[U.key(carrier)] and (stale or pickup.ended and now-pickup.ended>4)
-                and combat:restoreWeapon(pickup.weapon) then
-                if options.challenge.cancelTicket then options.challenge:cancelTicket(pickup.ticket) end
-                pickups[key]=nil
+            local owner=roster[key]
+            local carrier=owner and options.carrier(pickup.actor)
+            if not self.seats[U.key(carrier)] and not (options.challenge.headReadPending
+                and options.challenge:headReadPending(pickup.actor,pickup.source)) then
+                local stale=not owner or not active[U.key(pickup.source)] or pickup.cancelled
+                if pickup.retryUntil then
+                    stale=stale or not same(carrier,pickup.retryCarrier) or not same(opponent(pickup.actor,owner),pickup.source)
+                        or not options.challenge:holdsHead(pickup.actor,pickup.source)
+                        or tag(pickup.actor,'CharacterState.HasTempWeapon.HouHouHouHead')==0
+                end
+                if stale or pickup.ended and now>pickup.handoffUntil then
+                    pickup.cancelled=true
+                    finishPickup(pickup)
+                end
             end
         end
         if not next(active) then return end
@@ -1038,7 +1499,10 @@ function LionNPC.new(options)
             if entry.class_path~=BOSS and (not retryAt[key] or now>=retryAt[key]) then
                 local target=opponent(entry.actor,entry)
                 local source=active[U.key(target)]
-                if source and source~=failedFor[key] and source.team~=entry.team and options.challenge:holdsHead(entry.actor,source.actor) and clearTags(source.actor,PROTECTED) then
+                local pickup=pickups[key]
+                if source and source~=failedFor[key] and source.team~=entry.team
+                    and (not pickup or not pickup.cancelled and same(pickup.source,source.actor) and same(pickup.area,source.area))
+                    and options.challenge:holdsHead(entry.actor,source.actor) and clearTags(source.actor,PROTECTED) then
                     local carrier=options.carrier(entry.actor)
                     if U.valid(carrier) and not self.seats[U.key(carrier)] then
                         retryAt[key]=now+0.5

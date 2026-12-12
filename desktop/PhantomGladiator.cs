@@ -47,14 +47,27 @@ namespace PhantomGladiator
                     Native.FocusWindow("PhantomGladiator.MainForm");
                     return;
                 }
-                UpdateClient.CleanUp();
-#if !NEXUS
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-#endif
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm());
+                try { UpdateClient.CleanUp(); }
+                catch (Exception e)
+                {
+                    MessageBox.Show("更新恢复尚未完成。请关闭占用安装目录的程序后，重新打开助手。\n" + e.Message,
+                        "PhantomGladiator", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                RunWindow();
             }
+        }
+
+        // The recovery bootstrap needs only framework assemblies, even while WebView2 files are being restored.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void RunWindow()
+        {
+#if !NEXUS
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+#endif
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
         }
     }
 
@@ -84,6 +97,7 @@ namespace PhantomGladiator
 #endif
         public string AppVersion = "0.0.0", ModBuild = "", VerifiedGameBuild = "", Repo = "";
         public List<string> Manifests = new List<string>();
+        public Dictionary<string,string> ScriptHashes;
 
         public static BuildInfo Load()
         {
@@ -93,6 +107,12 @@ namespace PhantomGladiator
             info.ModBuild = (string)json["modBuild"];
             info.VerifiedGameBuild = (string)json["verifiedGameBuild"];
             info.Repo = (string)json["repo"];
+            object index;
+            var files = json.TryGetValue("scriptHashes", out index) ? index as Dictionary<string,object> : null;
+            if (files != null && files.ContainsKey("main.lua") && files.ContainsKey("config.lua") && files.ContainsKey("hook_registry.lua")
+                && files.All(p => Regex.IsMatch(p.Key, @"\A[A-Za-z0-9_][A-Za-z0-9_-]{0,127}\.lua\z")
+                    && p.Value is string && Regex.IsMatch((string)p.Value, @"\A[a-f0-9]{64}\z")))
+                info.ScriptHashes = files.ToDictionary(p => p.Key, p => (string)p.Value, StringComparer.Ordinal);
             foreach (var m in (System.Collections.ArrayList)json["manifests"]) info.Manifests.Add((string)m);
             return info;
         }
@@ -315,6 +335,57 @@ namespace PhantomGladiator
             }
         }
 
+        static Dictionary<string,string> InstallHashes()
+        {
+            var build = BuildInfo.Load();
+            if (build.ScriptHashes == null)
+                throw new HostError("install", "安装包的脚本清单缺失或损坏，请重新获取完整安装包。");
+            var expected = build.ScriptHashes;
+#if !NEXUS
+            // The payload may already contain a valid cumulative hotfix. Its
+            // receipt must be for this build and these exact original bytes.
+            if (File.Exists(Path.Combine(Paths.Bundle, "hotfix-state.json")))
+            {
+                var patch = new Hotfix(Paths.Bundle, build.AppVersion).State().release;
+                if (patch == null) throw new HostError("install", "无法核实已应用的热更新。");
+                foreach (var entry in patch.files)
+                {
+                    string original;
+                    if (!expected.TryGetValue(entry.name, out original) || original != entry.baseSha256)
+                        throw new HostError("install", "热更新与当前安装包不匹配。");
+                    expected[entry.name] = entry.sha256;
+                }
+            }
+#endif
+            return expected;
+        }
+
+        static void VerifyScripts(string root, Dictionary<string,string> hashes)
+        {
+            using (var sha = SHA256.Create())
+            foreach (var pair in hashes)
+            {
+                var path = Path.Combine(root, pair.Key);
+                if (!File.Exists(path)) throw new HostError("install", "缺少必需脚本 " + pair.Key + "，请重新获取完整安装包。");
+                using (var stream = File.OpenRead(path))
+                    if (stream.Length == 0 || BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant() != pair.Value)
+                        throw new HostError("install", "脚本校验失败 " + pair.Key + "，请重新获取完整安装包。");
+            }
+        }
+
+        // User settings and locally edited scripts are allowed. Do not hash every
+        // game file on a component refresh, but never accept a missing/empty module.
+        static string MissingScript(string root, BuildInfo build)
+        {
+            if (build.ScriptHashes == null) return "version.json";
+            foreach (var file in build.ScriptHashes.Keys)
+            {
+                var info = new FileInfo(Path.Combine(root, file));
+                if (!info.Exists || info.Length == 0) return file;
+            }
+            return null;
+        }
+
         public static string InstalledModBuild(GameInfo g)
         {
             var main = Path.Combine(g.ModDir, "Scripts", "main.lua");
@@ -344,8 +415,10 @@ namespace PhantomGladiator
                 && Directory.GetFiles(Payload("gameconfig", "UE4SS_Signatures")).All(f => SameFile(Path.Combine(g.Ue4ssDir, "UE4SS_Signatures", Path.GetFileName(f)), f));
             list.Add(item("config", configOk, configOk ? "build " + build.VerifiedGameBuild : "", false));
             var installed = InstalledModBuild(g);
-            var modOk = installed == build.ModBuild && ModListed(g);
+            var missing = installed == build.ModBuild ? MissingScript(Path.Combine(g.ModDir, "Scripts"), build) : null;
+            var modOk = installed == build.ModBuild && missing == null && ModListed(g);
             var mod = item("mod", modOk, installed, false);
+            if (missing != null) mod["missingScript"] = missing;
             mod["present"] = Directory.Exists(Path.Combine(g.ModDir, "Scripts"))
                 || File.Exists(Path.Combine(g.ModDir, "enabled.txt")) || HasRegistration(g);
             list.Add(mod);
@@ -378,8 +451,8 @@ namespace PhantomGladiator
         {
             if (GameLocator.Running(g)) throw new HostError("gameRunning", "请先关闭游戏再安装：游戏运行时组件文件被占用。");
             var source = Payload("mod", "PhantomGladiator", "Scripts");
-            if (!File.Exists(Path.Combine(source, "main.lua")) || !File.Exists(Path.Combine(source, "config.lua")))
-                throw new HostError("install", "安装包缺少 main.lua 或 config.lua。");
+            var hashes = InstallHashes();
+            VerifyScripts(source, hashes);
 
             var scripts = Path.Combine(g.ModDir, "Scripts");
             var work = Path.Combine(g.ModDir, ".pg-install-" + Guid.NewGuid().ToString("N"));
@@ -388,14 +461,20 @@ namespace PhantomGladiator
             var keepBackup = false;
             try
             {
-                CopyTree(source, prepared, t => true);
+                Directory.CreateDirectory(prepared);
+                foreach (var name in hashes.Keys)
+                    File.Copy(Path.Combine(source, name), Path.Combine(prepared, name));
+                VerifyScripts(prepared, hashes);
                 var config = Path.Combine(prepared, "config.lua");
                 var lua = File.ReadAllText(config, Encoding.UTF8);
                 var runtime = g.RuntimeDir.Replace('\\', '/').Replace("\"", "\\\"");
                 var patched = Regex.Replace(lua, "^Config\\.RuntimePath\\s*=\\s*\"[^\"\\r\\n]*\"", m => "Config.RuntimePath = \"" + runtime + "\"", RegexOptions.Multiline);
                 if (patched == lua && !lua.Contains("Config.RuntimePath = \"" + runtime + "\""))
                     throw new HostError("install", "config.lua 里没有找到 Config.RuntimePath，模组可能已更新格式。");
-                File.WriteAllText(config, patched, new UTF8Encoding(false));
+                var bytes = new UTF8Encoding(false).GetBytes(patched);
+                File.WriteAllBytes(config, bytes);
+                using (var sha = SHA256.Create())
+                    hashes["config.lua"] = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
 
                 InstallLoaderAndConfig(g, progress);
                 progress("mod", 0.6);
@@ -414,6 +493,7 @@ namespace PhantomGladiator
 
                 progress("mod", 0.8);
                 if (GameLocator.Running(g)) throw new HostError("gameRunning", "请先关闭游戏再安装：游戏运行时组件文件被占用。");
+                VerifyScripts(prepared, hashes);
                 var hadPrevious = Directory.Exists(scripts);
                 if (hadPrevious) Directory.Move(scripts, previous);
                 var installed = false;
@@ -421,6 +501,7 @@ namespace PhantomGladiator
                 {
                     Directory.Move(prepared, scripts);
                     installed = true;
+                    VerifyScripts(scripts, hashes);
                     if (File.Exists(modsTxt)) File.Replace(preparedMods, modsTxt, null);
                     else File.Move(preparedMods, modsTxt);
                 }
@@ -1497,7 +1578,7 @@ namespace PhantomGladiator
         // before 0.37.6 ran from AppData. Anything still in use is left for the next start.
         public static void CleanUp()
         {
-            try { AppSwap.Cleanup(Paths.AppDir); } catch (Exception) { }
+            AppSwap.Cleanup(Paths.AppDir);
             try
             {
                 var updates = Paths.In("updates");

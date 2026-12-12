@@ -83,3 +83,57 @@ source.tags[Wave.ON_POLE]=0;time=time+0.5
 field:sync(roster,false)
 assert(not field:holdsHead(friend,source) and not field:fieldSource(friend))
 print('PASS field phase from an exact native summon row, expiring head receipts and isolated companion scope')
+
+local function encounter(map)
+    local h={now=1,world=actor()}
+    h.boss=typed(actor(h.world),Wave.BOSS);h.other=typed(actor(h.world),Wave.BOSS)
+    h.carrier=actor(h.world);h.cub=typed(actor(h.world),Wave.CUB)
+    h.boss.tags[Wave.ON_POLE]=1;h.other.tags[Wave.ON_POLE]=1;h.cub.tags[Wave.LAST]=1
+    h.carrier['Faction Component']=actor(h.world)
+    h.carrier['Faction Component'].GetFactionRelation=function()return 2 end
+    h.target=h.boss
+    local p=typed(actor(h.world),path);p.bIsActive=true
+    p.GetAvatarActorFromActorInfo=function()return h.boss end;p.SpawnedSummonInstances={{Pawn=h.cub,bPawnPending=false}}
+    h.members={{actor=h.carrier,team=map and 'companion' or 'blue'}}
+    if not map then
+        h.members[2]={actor=h.boss,class_path=Wave.BOSS,team='red'}
+        h.members[3]={actor=h.cub,class_path=Wave.CUB,summoner=h.boss,team='red'}
+        h.members[4]={actor=h.other,class_path=Wave.BOSS,team='red'}
+    end
+    h.wave=Wave.new({world=function()return h.world end,hp=function(a)return a.hp end,tag=function(a,t)return a.tags[t] end,
+        clock=function()return h.now end,companionOpponent=function()return h.target end,findAll=function()return {p} end})
+    function h:step(dt)self.now=self.now+(dt or .3);self.wave:sync(self.members,not map)end
+    h:step()
+    h.proof=assert(h.wave:ticket(h.carrier,h.cub))
+    h.cub.hp=nil;assert(not h.wave:award(h.proof,h.carrier,h.boss,true),'unreadable live victim must not grant a head')
+    h.cub.hp=0;assert(h.wave:award(h.proof,h.carrier,h.boss,true));assert(h.wave:holdsHead(h.carrier,h.boss))
+    return h
+end
+for _,map in ipairs({false,true}) do
+    for _,who in ipairs({'carrier','boss'}) do
+        local h=encounter(map)
+        h[who].hp=nil;h.target=nil;h:step()
+        assert(not h.wave:holdsHead(h.carrier,h.boss) and h.wave:headReadPending(h.carrier,h.boss))
+        assert(not h.wave:headReadPending(h.carrier,h.other))
+        h[who].hp=100;h:step()
+        assert(h.wave:holdsHead(h.carrier,h.boss) and not h.wave:headReadPending(h.carrier,h.boss),'same wave ownership must recover')
+        assert(not h.wave:retireHead({key=h.proof.key}) and h.wave:retireHead(h.proof) and not h.wave:retireHead(h.proof))
+        h:step();h.cub.hp=10;h.target=h.boss;h:step()
+        assert(not h.wave:holdsHead(h.carrier,h.boss) and not h.wave:ticket(h.carrier,h.cub),'the released head is consumed for the same wave')
+    end
+    for _,terminal in ipairs({'timeout','lateRecovery','death','exit','world','otherTeam','phase'}) do
+        local h=encounter(map)
+        h.carrier.hp=nil;h.target=nil;h:step()
+        assert(h.wave:headReadPending(h.carrier,h.boss))
+        if terminal=='timeout' then h:step(1.1)
+        elseif terminal=='lateRecovery' then h.carrier.hp=100;h:step(1.1)
+        elseif terminal=='death' then h.carrier.hp=0;h:step()
+        elseif terminal=='exit' then table.remove(h.members,1);h:step()
+        elseif terminal=='world' then h.world=actor();h:step()
+        elseif terminal=='otherTeam' then h.members[1].team='red';h:step()
+        else h.boss.tags[Wave.ON_POLE]=0;h:step() end
+        h.carrier.hp=100;h.target=h.boss;h:step()
+        assert(not h.wave:holdsHead(h.carrier,h.boss) and not h.wave:headReadPending(h.carrier,h.boss),terminal)
+    end
+end
+print('PASS bounded unreadable carrier/owner HP, honest death evidence, source identity, release and wave retirement')

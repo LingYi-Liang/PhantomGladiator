@@ -47,6 +47,7 @@ local function fixture(combat,nativeWave)
     function h:unit(path,team,mode,radius,x)
         local actor=object({outer=self.world,hp=100,tags={},at={X=x or 250,Y=0,Z=radius*2+3},moves={},teleports={}})
         local cls=object({GetFullName=function()return 'BlueprintGeneratedClass '..path end,GetSuperStruct=function()return npcBase end})
+        actor.GetFullName=function(self)return 'NPC '..self.address end
         actor.GetClass=function()return cls end
         actor.K2_GetActorRotation=function()return {Pitch=0,Yaw=180,Roll=0} end
         actor.K2_TeleportTo=function(a,dest)
@@ -95,7 +96,8 @@ local function fixture(combat,nativeWave)
     h.boss=h:unit(bossPath,'red',5,50,0)
     h.boss.at.Z=603
     h.boss.tags[onPole]=1
-    h.area=object({outer=h.world,ActivatedPoles={},DeactivatedPoles={}})
+    h.area=object({outer=h.world,ActivatedPoles={},DeactivatedPoles={},EncounterPolePoolsMerged=false,
+        CheckIfPointLiesInsideArea=function()return true end})
     h.anchor=object({outer=h.world,Area=h.area,Activated=true,Occupied=true,
         StandPoint=object({K2_GetComponentLocation=function()return {X=0,Y=0,Z=500} end})})
     h.area.ActivatedPoles[1]=h.anchor
@@ -135,6 +137,7 @@ local function fixture(combat,nativeWave)
         end})
     local library=object({ResumeLionDancerPoleClusterActions=function(_,area,actor)
         assert(area==h.area and actor.at.Z>200 and #h.area.ActivatedPoles>1)
+        if h.checkResume then h.checkResume(actor) end
         h.resume[#h.resume+1]=actor
         return h.resumeCount or 1
     end})
@@ -142,17 +145,22 @@ local function fixture(combat,nativeWave)
     h.challenge={holdsHead=function()return true end,ticket=function()return {} end,award=function()return true end}
     if nativeWave then
         h.challenge=require('lion_challenge').new({world=function()return h.world end,hp=function(a)return a.hp end,
-            tag=function(a,t)return a.tags[t] end})
+            clock=function()return h.now end,tag=function(a,t)return a.tags[t] end,
+            companionOpponent=function(a)return a.target end,findAll=function()return h.passives or {} end})
     end
     h.adapter=LionNPC.new({challenge=h.challenge,log=function(message)h.log[#h.log+1]=message end,
         now=function()return h.now end,paused=function()return h.paused end,world=function()return h.world end,area=function()return h.area end,
         location=function(a)assert(not a.gone);return a.at end,hp=function(a)assert(not a.gone);h.healthReads=(h.healthReads or 0)+1;return a.hp end,
-        ground=function()return 0 end,isDestroying=function(a)return a.gone end,
+        ground=function()if not h.noTrace then return h.testGround or 0 end end,isDestroying=function(a)return a.gone end,
         statics=function()return statics end,find=function(path)
             if path=='/Script/MotionWarping.MotionWarpingComponent' then return h.warpClass end
             assert(path==polePath);return poleClass
         end,
         library=function()return library end,range=function(a)return a.range end,
+        duelExit={request=function(_,seat,why,sources,seats)
+            assert(seat.duelHadSupport and sources[tostring(seat.source.actor.address)]==seat.source and seats[seat.key]==seat)
+            h.exitEvents=h.exitEvents or {};h.exitEvents[#h.exitEvents+1]=why
+        end,tick=function()end,clear=function()end},
         opponent=function(a)return a.target end,carrier=function(a)if not a.mountPending then return a.mount or a end end,
         fname=function(s)return s end,combat=combat,busy=function(actor)return actor.executing==true end,
         loop=function(ms,fn)
@@ -421,15 +429,214 @@ local function combatFixture()
     function combat:tick()
         local requested=self.turn
         self.turn=false
-        return true,requested
+        return true,requested,self.mode
     end
-    function combat:beginHop()self.hops=self.hops+1;return true end
+    function combat:beginHop(_,first,mode)self.hops=self.hops+1;self.lastMode=mode;return true end
     function combat:endHop()self.landings=self.landings+1;return true end
     function combat:release(seat)seat.combat=nil;return true end
     function combat:captureWeapon()return {} end
     function combat:restoreWeapon()self.restored=self.restored+1;return true end
     return combat
 end
+
+local function travelFixture()
+    local combat=combatFixture()
+    local h=fixture(combat)
+    local npc=enemy(h,1,42)
+    h:board()
+    local origin=npc.at.X
+    h.boss.at.X=origin+3820
+    h.anchor.StandPoint.K2_GetComponentLocation=function()return {X=h.boss.at.X,Y=0,Z=500} end
+    function h:platform(x,z,opts)
+        opts=opts or {}
+        local pole=object({outer=opts.world or self.world,Area=opts.area or self.area,PlayerCanJump=opts.jumpable~=false,Activated=true,Occupied=opts.occupied or false,
+            StandPoint=object({K2_GetComponentLocation=function()return {X=origin+x,Y=0,Z=z or 500} end})})
+        pole.SM_WoodPost_001=collider(pole,1)
+        pole.SM_WoodPost_001.mode=3;pole.SM_WoodPost_001.responses[19]=2
+        self.area.ActivatedPoles[#self.area.ActivatedPoles+1]=pole
+        return pole
+    end
+    function h:turn()
+        combat.turn=true
+        self:tick();self:tick();self:tick(1.4)
+    end
+    return h,npc,origin,combat
+end
+
+test('ordinary moves use short authorized posts and native dashes use the farther lateral post',function()
+    for _,mode in ipairs({'move','dash'})do
+        local h,npc,origin,combat=travelFixture()
+        h.boss.at.X=origin+650
+        local function platform(x,y,jumpable,cabbage)
+            local p=h:platform(x,nil,{jumpable=jumpable})
+            p.StandPoint.K2_GetComponentLocation=function()return {X=origin+x,Y=y,Z=500} end
+            p.CabbageActivated=cabbage
+            return p
+        end
+        -- The eligible native posts fit the real direction cone and actor clearance.
+        local short=platform(220,0,true,false)
+        local long=platform(330,0,true,false)
+        local side1,side2=platform(0,220,true,false),platform(0,445,true,false)
+        local locked=platform(0,490,false,false)
+        h.area.EncounterPolePoolsMerged=false
+        combat.mode=mode;combat.turn=true
+        h:tick()
+        local seat=h.adapter.seats[tostring(npc.address)]
+        assert(seat.flight and seat.flight.platform.pole==(mode=='move' and short or side2),'must start the approved native hop in the request tick')
+        assert(combat.lastMode==mode and not locked.Occupied)
+        h:tick(1.5);h:tick()
+        assert(npc.CharacterMovement.base==(mode=='move' and short or side2).SM_WoodPost_001)
+        h.adapter:stop()
+    end
+end)
+
+test('merged pools admit a previously restricted native dash pole and cabbage moves use dash timing',function()
+    local h,npc,origin,combat=travelFixture()
+    h.boss.at.X=origin+640;h.area.EncounterPolePoolsMerged=true
+    local p=h:platform(300,nil,{jumpable=false});p.CabbageActivated=true
+    combat.mode='move';combat.turn=true;h:tick()
+    local seat=h.adapter.seats[tostring(npc.address)]
+    assert(seat.flight and seat.flight.platform.pole==p and combat.lastMode=='dash')
+    h:frames(.4);assert(npc.at.X>origin,'dash should lift in its own motion window')
+    h:tick(1.4);h.adapter:stop()
+end)
+
+test('a real reaction during relay cook cancels the next platform before the jumper moves',function()
+    local h,npc,_,combat=travelFixture()
+    local first=npc.CharacterMovement.base
+    local calls=0
+    combat.react=function()calls=calls+1;return 'hit' end
+    combat.mode='dash';combat.turn=true
+    h:tick()
+    assert(calls==0 and #h.poles==2 and not h.poles[2].gone)
+    h:tick()
+    assert(calls==1 and h.poles[2].gone and npc.CharacterMovement.base==first)
+    assert(not h.exitEvents and #npc.teleports==0)
+    h.adapter:stop()
+end)
+
+test('locked public poles leave room for an independent local step without opening the pool',function()
+    local h,npc,origin,combat=travelFixture()
+    h.boss.at.X=origin+1450
+    local locked=h:platform(215,nil,{jumpable=false})
+    h.area.EncounterPolePoolsMerged=false
+    combat.mode='move';combat.turn=true
+    h:tick();h:tick();h:tick(1.4)
+    assert(#h.poles==2 and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001)
+    local top=h.poles[2].StandPoint:K2_GetComponentLocation()
+    assert((top.X-origin-215)^2+top.Y^2>=(42+25+75)^2)
+    assert(not locked.Occupied and not locked.PlayerCanJump and not h.area.EncounterPolePoolsMerged)
+    h.adapter:stop()
+end)
+
+test('a supported BvB landing keeps only the outstanding second projectile on its game clock',function()
+    for _,case in ipairs({'timed','hit','support','stop','world','single'})do
+        local h,npc,origin,combat=travelFixture()
+        h.boss.at.X=origin+640;h:platform(300)
+        local fired={}
+        function combat:beginHop(seat,first,mode,now)
+            self.hops=self.hops+1
+            if not first then
+                self.start=now
+                seat.combat.volley={at=now+.8364,finish=now+2.1667,extra=false}
+            end
+            return true
+        end
+        function combat:travel(seat,now)
+            local v=seat.combat and seat.combat.volley
+            if v and v.at and now>=v.at then
+                fired[#fired+1]=now-self.start
+                if v.extra or case=='single' then v.at=nil
+                else v.extra=true;v.at=self.start+1.4966 end
+            end
+        end
+        function combat:react(seat,now)
+            if case=='hit' and now-self.start>1.4 then seat.combat.volley=nil;return 'hit' end
+        end
+        combat.mode='move';combat.turn=true;h:tick()
+        h:frames(1.42);h:tick(.005)
+        assert(#fired==1 and npc.CharacterMovement.base,'expected the first projectile and real landing')
+        local sweepCount=#npc.moves
+        if case=='support' then npc.CharacterMovement.base=nil; npc.at.X=npc.at.X+400 end
+        if case=='stop' then assert(h.adapter:stop()) end
+        if case=='world' then h.world=object({}) end
+        h:frames(.50)
+        if case=='timed' then
+            assert(#fired==2 and fired[2]>=1.4966 and fired[2]-1.4966<.017,'delayed second shot missed its native timestamp')
+            assert(#npc.moves==sweepCount,'landed shot wake must not drive the character')
+        else assert(#fired==1,case) end
+        assert(next(h.timers)==nil,'no timer remains after the single pending shot')
+    end
+end)
+
+test('map challengers retain their established two-shot movement entry',function()
+    local h,npc,origin,combat=travelFixture()
+    local seat=h.adapter.seats[tostring(npc.address)]
+    seat.source.field=true;seat.source.team='map';h.battle.battle_active=false
+    h.members[2].team='companion'
+    h.challenge.fieldSource=function(_,a)if a==npc then return h.boss end end
+    local readCount=0
+    h.area.CheckIfPointLiesInsideArea=function()readCount=readCount+1;return true end
+    combat.mode='dash';combat.turn=true
+    h:tick()
+    assert(h.adapter.seats[seat.key]==seat and not combat.turn and not seat.flight and not seat.nextPole and #h.poles==1 and readCount==0,
+        'a map challenger was routed through the new arena planner')
+    h.adapter:stop()
+end)
+
+test('native free platforms carry a distant challenger forward without backtracking or a teleport',function()
+    local h,npc,origin=travelFixture()
+    local foreign=h:platform(1150,500,{world=object({})})
+    local occupied=h:platform(1180,500,{occupied=true})
+    local tooHigh=h:platform(1250,1500)
+    local one,two,three=h:platform(850),h:platform(1970),h:platform(3070)
+    local last=origin
+    for _,pole in ipairs({one,two,three})do
+        h:turn()
+        assert(npc.CharacterMovement.base==pole.SM_WoodPost_001 and pole.Occupied,'did not land on the next free native pole')
+        assert(npc.at.X>last and npc.at.X-last<=1300);last=npc.at.X
+    end
+    assert(#npc.teleports==0 and #h.poles==1)
+    assert(occupied.Occupied and not foreign.Occupied and not tooHigh.Occupied)
+    h.adapter:stop()
+    for _,pole in ipairs({one,two,three})do assert(not pole.Occupied and not pole.gone) end
+end)
+
+test('a distant duel with no usable native poles advances inside the area in bounded hops',function()
+    local h,npc,origin=travelFixture()
+    local last=origin
+    h.area.CheckIfPointLiesInsideArea=function()return true end
+    for _=1,3 do
+        h:turn()
+        assert(npc.at.X>last+100 and npc.at.X-last<=1300,'route did not advance within a single hop')
+        assert(npc.CharacterMovement.base and #npc.teleports==0)
+        last=npc.at.X
+    end
+    h.adapter:stop()
+    for _,pole in ipairs(h.poles)do assert(pole.gone) end
+end)
+
+test('no outer platform is created when the arena rejects every intermediate top',function()
+    local h,npc=travelFixture()
+    local base=npc.CharacterMovement.base
+    h.area.CheckIfPointLiesInsideArea=function()return false end
+    h:turn();h:turn()
+    assert(npc.CharacterMovement.base==base and #h.poles==1 and #npc.teleports==0)
+    h.adapter:stop()
+end)
+
+test('the owned query box can confirm a relay point without a baked map spline',function()
+    local h,npc,origin=travelFixture()
+    h.area.Owner=h.boss
+    h.area.CheckIfPointLiesInsideArea=function()return false end
+    local comp=object({outer=h.area,MeshBodySetup=object({AggGeom={BoxElems={{X=10400,Y=10400,Z=3800}}}})})
+    comp.GetOwner=function()return h.area end
+    comp.GetClosestPointOnCollision=function(_,top)assert(top.X>origin);return 0 end
+    h.area.DynamicMeshComponent=comp
+    h:turn()
+    assert(npc.at.X>origin+100 and #npc.teleports==0 and npc.CharacterMovement.base~=nil)
+    h.adapter:stop()
+end)
 
 local function modelPoleRims(h)
     local bypassed={}
@@ -480,6 +687,22 @@ test('a staged pickup selects the newly registered pole at the native warp targe
     pole.SM_WoodPost_001.mode=3
     pole.SM_WoodPost_001.responses[19]=2
     h.area.ActivatedPoles[#h.area.ActivatedPoles+1]=pole
+    local function post(x,y)
+        local p=object({outer=h.world,Area=h.area,Activated=true,Occupied=false,PlayerCanJump=false,
+            StandPoint=object({K2_GetComponentLocation=function()return {X=x,Y=y,Z=500} end})})
+        p.SM_WoodPost_001=collider(p,1);p.SM_WoodPost_001.mode=3;p.SM_WoodPost_001.responses[19]=2
+        h.area.ActivatedPoles[#h.area.ActivatedPoles+1]=p
+        return p
+    end
+    local own,foreign=post(230,0),post(280,80)
+    local function namedClass(n)
+        return object({GetFName=function()return {ToString=function()return n end} end})
+    end
+    local action=object({NotifyBossAfterPlayerPlan=true,LionDanceArea=h.area,Poles={pole,own},
+        GetClass=function()return namedClass('GAA_FindOrCreatePole_C') end,GetAvatarActor=function()return npc end})
+    local timeline=object({Actions={{Action=action}}})
+    npc.AbilitySystemComponent.LocalAnimMontageInfo={AnimatingAbility=object({
+        GetClass=function()return namedClass('GA_Hun_BEx_HouHouHou_01_C') end,GetTimelineByName=function()return timeline end})}
     h.warpClass=object({})
     local warp=object({WarpTargets={{Name={ToString=function()return 'Pole' end},Location=top}}})
     function npc:GetComponentByClass(cls)assert(cls==h.warpClass);return warp end
@@ -487,6 +710,7 @@ test('a staged pickup selects the newly registered pole at the native warp targe
     assert(h.adapter:pickupReady(npc))
     assert(#h.poles==0 and pole.Occupied)
     victim.hp=0;h.adapter:pickupEnded(npc,true)
+    npc.AbilitySystemComponent.LocalAnimMontageInfo=nil
     assert(h.challenge:holdsHead(npc,h.boss) and not h.challenge:holdsHead(other,h.boss))
     npc.executing=false;h:tick(.15)
     assert(pole.Occupied and combat.restored==1,'a just-finished cub still on the blackboard must not release the rewarded pole')
@@ -496,7 +720,11 @@ test('a staged pickup selects the newly registered pole at the native warp targe
     h:tick();h:tick(1.4);h:tick()
     assert(combat.hops==1 and combat.landings==1 and npc.CharacterMovement.base==pole.SM_WoodPost_001)
     assert(#npc.teleports==0 and #h.resume==1)
+    combat.turn=true;h:tick();h:tick(1.5)
+    assert(npc.CharacterMovement.base==own.SM_WoodPost_001 and own.Occupied and not foreign.Occupied)
+    assert(not own.PlayerCanJump and not foreign.PlayerCanJump and not h.area.EncounterPolePoolsMerged)
     assert(h.adapter:stop() and combat.restored==2 and not pole.Occupied and not pole.gone)
+    assert(not own.Occupied and not own.gone and not foreign.gone)
 end)
 
 test('confirmed poles can be reused for a second and third landing without a ground reset',function()
@@ -816,4 +1044,322 @@ test('owned companions can take confirmed head rewards from a map wave without a
     h.paused=false;h:tick()
     assert(h.adapter:holds(npc) and combat.restored==0)
     assert(h.adapter:stop() and combat.restored==1)
+end)
+
+
+-- Run the real wave, movement and combat controllers together. Advancing the
+-- animation clock separately from the support tick models the game-thread loop.
+local function duel(side)
+    local env=setmetatable({arg={'combat-fixture'}},{__index=_G})
+    local kit=assert(loadfile('tools/test_lion_pole_combat.lua','t',env))()()
+    local h=fixture(kit.combat,true)
+    local npc=enemy(h)
+    local wave=require('lion_challenge')
+    local victim=h:unit(wave.CUB,'red',1,25)
+    h.members[#h.members].summoner=h.boss
+    if side=='red' then
+        for _,row in ipairs(h.members)do row.team=row.team=='red' and 'blue' or 'red' end
+    elseif side=='companion' then
+        h.members={{actor=npc,team='companion'}}
+        h.battle.battle_active=false
+        npc['Faction Component']=object({GetFactionRelation=function(_,other)
+            return (other==victim or other==h.boss) and 2 or 1
+        end})
+        local path='/PBZCombatAsset/ActorData/Mobs/LionDancer_P2/Ability/GA_SummonPassive_LionDancer_P2.GA_SummonPassive_LionDancer_P2_C'
+        local passiveClass=object({GetFullName=function()return 'BlueprintGeneratedClass '..path end})
+        h.passives={object({bIsActive=true,GetClass=function()return passiveClass end,
+            GetAvatarActorFromActorInfo=function()return h.boss end,
+            SpawnedSummonInstances={{Pawn=victim,bPawnPending=false}}})}
+    end
+    kit.world,kit.boss=h.world,h.boss
+    npc.Mesh,npc.Controller,npc.brain=kit.actor.Mesh,kit.actor.Controller,kit.actor.brain
+    npc.RootComponent=npc.CapsuleComponent
+    npc.AddComponentByClass=kit.actor.AddComponentByClass
+    npc.K2_SetActorRotation=kit.actor.K2_SetActorRotation
+    kit.actor=npc
+    h.kit=kit
+    h.checkResume=function(actor)
+        h.tagAtResume=actor.tags[onPole] or 0
+    end
+    h.writes,h.removals,h.restores=0,0,0
+    kit.utils=object({
+        AddLooseGameplayTag=function(_,a,t)
+            assert(a==npc and t.TagName==onPole and a.CharacterMovement.base,'tag must wait for a physical landing')
+            h.writes=h.writes+1
+            if not h.reject then a.tags[onPole]=(a.tags[onPole] or 0)+1 end
+        end,
+        RemoveLooseGameplayTag=function(_,a,t)
+            assert(a==npc and t.TagName==onPole)
+            h.removals=h.removals+1
+            a.tags[onPole]=a.tags[onPole]-1
+        end})
+    local head='CharacterState.HasTempWeapon.HouHouHouHead'
+    local configs={[0]=object({}),[1]=object({})}
+    local weapon=object({current=0})
+    npc['Character Weapons Component']=weapon
+    function weapon:GetCurrentWeaponIndex()return self.current end
+    function weapon:GetSlotWeapon(_,index,out)out.WeaponConfig=configs[index] end
+    function weapon:SetCurrentWeapon(_,index)
+        assert(index==0)
+        h.restores=h.restores+1
+        self.current=index;npc.tags[head]=0
+    end
+    local oldFrames=h.frames
+    function h:frames(seconds)
+        local untilTime=self.now+seconds
+        while self.now<untilTime do
+            local step=math.min(.016,untilTime-self.now)
+            kit.time=self.now+step
+            oldFrames(self,step)
+        end
+    end
+    function h:interrupt()
+        function self.boss.CapsuleComponent:GetOwner()return h.boss end
+        self.block=function(_,dest,hit)
+            if dest.Z>200 then hit.Component=h.boss.CapsuleComponent;return true end
+        end
+        for _=1,5 do self:tick() end
+        self.block=nil
+    end
+    function h:land()
+        for _=1,26 do
+            self:tick()
+            if #self.resume>0 then break end
+        end
+        assert(#self.resume==1 and npc.CharacterMovement.base,'no physical landing')
+    end
+    h:tick()
+    victim.tags[wave.LAST]=1
+    npc.target=victim;npc.executing=true
+    assert(h.adapter:beginPickup(npc,victim,h.members,h.battle))
+    weapon.current=1;npc.tags[head]=1
+    h.adapter:pickupReady(npc)
+    victim.hp=0;h.adapter:pickupEnded(npc,true)
+    assert(h.challenge:holdsHead(npc,h.boss))
+    npc.executing=false;npc.target=h.boss
+    return h,npc,weapon
+end
+
+test('a real landing announces this challenger before resuming the native cluster',function()
+    local h,npc,weapon=duel()
+    h:tick()
+    assert(h.writes==0)
+    h:land()
+    print('MEASURE first landing: native weapon='..weapon.current..' tag='..(npc.tags[onPole] or 0))
+    assert(h.writes==1 and npc.tags[onPole]==1 and h.tagAtResume==1)
+    for _=1,20 do
+        h:tick(.25)
+        if #h.kit.bullets>0 then break end
+    end
+    assert(#h.kit.bullets==1 and h.kit.bullets[1].BulletOwnerAvatar==npc)
+    assert(h.kit.bullets[1].CurrentTarget.Component==h.boss.CapsuleComponent)
+    assert(h.adapter:stop() and h.writes==1 and h.removals==1 and npc.tags[onPole]==0)
+    assert(h.restores==1 and weapon.current==0 and not npc.brain.paused)
+end)
+
+test('an obstructed first jump keeps the earned weapon and chooses a fresh pole',function()
+    local h,npc,weapon=duel()
+    h:interrupt()
+    print('MEASURE returning to ground: weapon='..weapon.current..' restores='..h.restores)
+    assert(h.writes==0 and h.restores==0 and not npc.brain.paused and weapon.current==1)
+    h:land()
+    assert(h.writes==1 and not h.kit.head and #h.poles==2)
+    assert(h.poles[1].gone and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001)
+    assert(h.adapter:stop() and h.removals==1 and h.restores==1 and weapon.current==0)
+end)
+
+test('an existing native pole tag is preserved and late writes are retried',function()
+    local h,npc=duel()
+    npc.tags[onPole]=1;h:land();h:tick()
+    assert(h.adapter:stop() and h.writes==0 and h.removals==0 and npc.tags[onPole]==1)
+    h,npc=duel()
+    h.reject=true;h:board();assert(not npc.tags[onPole] and #h.resume==0)
+    h.reject=false
+    for _=1,6 do h:tick(.5) end
+    assert(h.writes==2 and npc.tags[onPole]==1 and h.tagAtResume==1)
+    assert(h.adapter:stop() and h.removals==1)
+end)
+
+test('ending a duel during retry restores only the earned weapon and cannot board again',function()
+    for _,reason in ipairs({'clear','phase','target','owner'})do
+        local h,npc,weapon=duel()
+        h:interrupt()
+        assert(weapon.current==1)
+        if reason=='clear' then assert(h.adapter:stop())
+        elseif reason=='phase' then h.boss.tags[onPole]=0
+        elseif reason=='target' then npc.target=enemy(h)
+        else assert(h.adapter:releaseActor(h.boss)) end
+        h:tick()
+        assert(weapon.current==0 and h.restores==1 and h.writes==0 and not npc.brain.paused)
+        npc.target=h.boss
+        for _=1,16 do h:tick() end
+        assert(#h.resume==0 and not h.adapter:engaged(npc) and #h.poles==1)
+    end
+end)
+
+test('a short HP gap preserves a jump, an earned seat and an outstanding retry',function()
+    for _,phase in ipairs({'flight','seat','retry'})do
+        local h,npc,weapon=duel()
+        if phase=='flight' then h:tick()
+        elseif phase=='seat' then h:land()
+        else h:interrupt() end
+        h.boss.hp=nil;h:tick(.25)
+        assert(weapon.current==1 and h.restores==0)
+        h.boss.hp=100;h:tick(.25)
+        h:land()
+        assert(weapon.current==1 and npc.tags[onPole]==1 and h.writes==1,phase)
+        assert(h.adapter:stop() and h.restores==1 and h.removals==1)
+    end
+end)
+
+test('a blocked first sweep without a component stays eligible for a bounded head retry',function()
+    local h,npc,weapon=duel()
+    local intercepted=false
+    h.block=function(_,dest,hit)
+        if not intercepted and dest.Z>200 then intercepted=true;hit.bBlockingHit=true;return true end
+    end
+    for _=1,32 do
+        h:tick()
+        if #h.poles>=2 and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001 then break end
+    end
+    assert(intercepted and #h.poles==2 and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001)
+    assert(h.restores==0 and weapon.current==1)
+    assert(h.adapter:stop() and h.restores==1)
+end)
+
+test('a retry waits through a stale lock but cannot outlive the two-attempt budget',function()
+    local h,npc,weapon=duel()
+    h:interrupt()
+    npc.target=nil
+    h:land()
+    assert(h.writes==1 and weapon.current==1)
+    npc.target=h.boss
+    assert(h.adapter:stop() and h.restores==1)
+
+    h,npc,weapon=duel()
+    function h.boss.CapsuleComponent:GetOwner()return h.boss end
+    h.block=function(_,dest,hit)
+        if dest.Z>200 then hit.Component=h.boss.CapsuleComponent;return true end
+    end
+    for _=1,72 do h:tick() end
+    assert(#h.poles==3 and h.restores==1 and weapon.current==0 and not npc.brain.paused)
+    assert(h.writes==0 and not h.adapter:engaged(npc) and not h.challenge:holdsHead(npc,h.boss))
+end)
+
+test('a finished duel returns its former head holder to confirmed ground before notifying',function()
+    for _,case in ipairs({'returned','target','changed carrier','still on wood','unreadable ground','manual stop'})do
+        local h,npc=duel();h:land()
+        local seat=h.adapter.seats[tostring(npc.address)]
+        assert(seat.duelHadSupport and seat.pickup and seat.pickup.headSeen)
+        h.challenge.holdsHead=function()return false end
+        if case=='target' then npc.target=nil
+        elseif case=='changed carrier' then npc.mount=h:unit('/Test/Mount.Mount_C',nil,1,40)
+        elseif case=='still on wood' then h.testGround=seat.top.Z
+        elseif case=='unreadable ground' then h.noTrace=true end
+        if case=='returned' then
+            local teleport=npc.K2_TeleportTo
+            npc.K2_TeleportTo=function()return false end
+            h:tick(.1);assert(not seat.returnedGround and not h.exitEvents)
+            npc.K2_TeleportTo=teleport
+        end
+        if case=='manual stop' then h.adapter:stop('manual',true) end
+        h:tick(.1);h:tick(.1)
+        if case=='returned' then
+            assert(seat.returnedGround and h.exitEvents and #h.exitEvents==1 and h.exitEvents[1]=='returned_ground')
+        else assert(not h.exitEvents,case) end
+    end
+end)
+
+test('losing a physical seat requests the current native duel exit once before cleanup',function()
+    local h,npc=duel();h:land()
+    assert(not h.exitEvents)
+    npc.CharacterMovement.base=nil;npc.at.X=npc.at.X+350
+    h:tick(.2);h:tick(1.2);h:tick(.2)
+    assert(h.exitEvents and #h.exitEvents==1 and h.exitEvents[1]=='support_lost')
+    h.adapter:stop()
+    local other=duel();other:land();other.adapter:stop('manual clear',true)
+    assert(not other.exitEvents,'manual stop must not end the boss native phase')
+    for _,case in ipairs({'target','target-and-fall','broken','dead'})do
+        local h,npc=duel();h:land()
+        if case=='broken' then
+            local seat=h.adapter.seats[tostring(npc.address)]
+            seat.failed,seat.knockedOff,seat.knockReason=true,true,'guard_break'
+        elseif case=='dead' then npc.hp=0
+        else
+            npc.target=h:unit('/Test/Other.Other_C',nil,1,40)
+            if case=='target-and-fall' then npc.CharacterMovement.base=nil;npc.at.X=npc.at.X+350 end
+        end
+        h:tick(.2);h:tick(.2)
+        if case=='target' then assert(not h.exitEvents,'a mere target change ended the native stage')
+        else
+            local expected=case=='broken' and 'guard_break' or case=='dead' and 'challenger_dead' or 'support_lost'
+            assert(h.exitEvents and #h.exitEvents==1 and h.exitEvents[1]==expected,case)
+        end
+        h.adapter:stop()
+    end
+end)
+
+test('a confirmed native shot can lead to another physical seat, then release the weapon and tag once',function()
+    local h,npc,weapon=duel()
+    h:land()
+    local first=npc.CharacterMovement.base
+    for _=1,96 do
+        h:tick(.25)
+        for _,bullet in ipairs(h.kit.bullets)do
+            if bullet.BulletStatus==2 then
+                assert(bullet.BulletOwnerAvatar==npc and bullet.CurrentTarget.Component==h.boss.CapsuleComponent)
+                bullet.BulletStatus=3
+            end
+        end
+        if npc.CharacterMovement.base and npc.CharacterMovement.base~=first then break end
+    end
+    assert(#h.kit.bullets==1 and #h.poles==2 and npc.CharacterMovement.base==h.poles[2].SM_WoodPost_001)
+    h:tick()
+    assert(h.writes==1 and h.removals==0 and h.restores==0 and weapon.current==1)
+    print('MEASURE physical poles=2, targeted fireballs=1, owned tag additions='..h.writes)
+    h.boss.tags[onPole]=0;h:tick()
+    assert(h.poles[1].gone and h.poles[2].gone and not npc.brain.paused)
+    assert(h.writes==1 and h.removals==1 and h.restores==1 and weapon.current==0)
+    assert(h.adapter:stop() and h.removals==1 and h.restores==1)
+end)
+
+test('clearing a duel spares a platform transferred to another area or carrier',function()
+    for _,field in ipairs({'Area','Owner'})do
+        local h=duel()
+        h:land()
+        local pole=h.poles[1]
+        pole[field]=object({outer=h.world})
+        assert(h.adapter:stop() and not pole.gone and h.removals==1 and h.restores==1)
+    end
+end)
+
+test('the red side and a companion against a native map wave retain the same challenger on retry',function()
+    for _,side in ipairs({'red','companion'})do
+        local h,npc,weapon=duel(side)
+        h:interrupt()
+        if side=='companion' then
+            h.passives={}
+            assert(h.adapter:stop('arena stopped',true) and weapon.current==1)
+        end
+        h:land()
+        assert(h.tagAtResume==1 and h.writes==1 and weapon.current==1 and not h.kit.head)
+        npc.hp=nil;h:tick(.3)
+        npc.hp=100;h:tick(.3)
+        assert(h.adapter:holds(npc) and h.restores==0)
+        h.boss.tags[onPole]=0;h:tick()
+        assert(h.restores==1 and h.removals==1 and not npc.brain.paused and not h.adapter:engaged(npc))
+    end
+end)
+
+test('an eligible jumper can use a free moment before the next long native attack',function()
+    local h,npc,weapon=duel()
+    h:interrupt()
+    for i=1,18 do
+        if i==5 then npc.tags['Ability.Action']=1 end
+        h:tick(.5)
+        if #h.resume>0 then break end
+    end
+    assert(#h.resume==1 and npc.CharacterMovement.base and h.writes==1 and weapon.current==1)
+    npc.tags['Ability.Action']=nil
+    assert(h.adapter:stop() and h.restores==1)
 end)

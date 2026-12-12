@@ -85,14 +85,21 @@ function LionStage.new(options)
         if not ok then return nil, false end
         local list = objects == nil and {} or U.array(objects)
         if not list then return nil, false end
+        local blocked = false
         for _, area in ipairs(list) do
             if not gone(area) and U.inWorld(area, world) then
                 local hit = overlaps(actor, area)
                 if hit == nil then return nil, false end
-                if hit then return area, true end
+                if hit then
+                    if U.field(area,'bEnabled') == false or (active and sameActor(area, active.area) and active.closing) then
+                        blocked = true
+                    else
+                        return area, true
+                    end
+                end
             end
         end
-        return nil, true
+        return nil, not blocked
     end
 
     local function destroy(actor)
@@ -145,17 +152,28 @@ function LionStage.new(options)
     end
 
     local function registered(area, actor)
-        for _, inside in ipairs(U.array(U.field(area, 'InTriggerActors')) or {}) do
+        local list = U.array(U.field(area, 'InTriggerActors'))
+        if not list then return nil end
+        for _, inside in ipairs(list) do
             if sameActor(inside, actor) then return true end
         end
         return false
     end
 
     local function enter(area, actor)
-        if not registered(area, actor) and overlaps(actor, area) == true then
-            call(area, 'TryUpdateActorInTriggerState', actor, true)
-        end
-        return registered(area, actor)
+        local inside = registered(area, actor)
+        if inside ~= false then return inside == true end
+        if overlaps(actor, area) ~= true then return false end
+        call(area, 'TryUpdateActorInTriggerState', actor, true)
+        return registered(area, actor) == true
+    end
+
+    local function ownsPiece(record, actor, link)
+        if not U.inWorld(actor, record.world) then return false end
+        if not link then return sameActor(U.field(actor,'Area'), record.area) end
+        local a, b = U.field(actor,'LinkedPoleA'), U.field(actor,'LinkedPoleB')
+        return U.inWorld(a, record.world) and U.inWorld(b, record.world)
+            and sameActor(U.field(a,'Area'), record.area) and sameActor(U.field(b,'Area'), record.area)
     end
 
     local function snapshot(record)
@@ -166,21 +184,11 @@ function LionStage.new(options)
             local list = U.array(U.field(area, field))
             if not list then checked = false; return end
             for _, actor in ipairs(list) do
-                if not gone(actor) and U.inWorld(actor,record.world) then
-                    local owned
-                    if links then
-                        local a = U.field(actor, 'LinkedPoleA')
-                        local b = U.field(actor, 'LinkedPoleB')
-                        owned = U.inWorld(a,record.world) and U.inWorld(b,record.world)
-                            and sameActor(U.field(a,'Area'), area) and sameActor(U.field(b,'Area'), area)
-                    else
-                        owned = sameActor(U.field(actor,'Area'), area)
-                    end
-                    if owned then
-                        local key = U.key(actor)
-                        if not seen[key] then seen[key] = true; parts[#parts+1] = actor end
-                    else
-                        checked = false
+                if not gone(actor) and ownsPiece(record, actor, links) then
+                    local key = U.key(actor)
+                    if not seen[key] then
+                        seen[key] = true
+                        parts[#parts+1] = {actor=actor, link=links}
                     end
                 else
                     checked = false
@@ -202,6 +210,7 @@ function LionStage.new(options)
             local deactivated, complete = false, true
             if record.finished then
                 record.parts, complete = snapshot(record)
+                record.incomplete = not complete
                 -- ForceExit must run while the poles and player ability still exist.
                 if complete then deactivated = call(record.area, 'DeactivateAllPoles') end
                 call(record.area, 'SetEnabled', false)
@@ -227,10 +236,14 @@ function LionStage.new(options)
         local existing, checked = nearbyArea(actor, world)
         if not checked then return false, '烈焰身边的舞狮区域无法读回' end
         if existing then
-            if active and sameActor(existing, active.area) then
-                if active.closing or not active.ready then return false, '舞狮场地还在清理' end
-                active.bosses[actorKey] = actor
+            local shared = active and sameActor(existing, active.area)
+            if shared and (active.closing or not active.ready) then return false, '舞狮场地还在清理' end
+            if not enter(existing, actor) then return false, '烈焰在现有舞狮区域的登记未确认' end
+            local player = options.player()
+            if U.valid(player) and overlaps(player, existing) == true and not enter(existing, player) then
+                return false, '玩家在现有舞狮区域的登记未确认'
             end
+            if shared then active.bosses[actorKey] = actor end
             say('烈焰已重叠舞狮区域，沿用当前场地 读回=true')
             return true
         end
@@ -281,7 +294,7 @@ function LionStage.new(options)
     function self:areaFor(actor, world)
         if gone(actor) or not U.inWorld(actor, world) then return nil end
         if active and active.ready and not active.closing and sameActor(active.world, world)
-            and not gone(active.area) and overlaps(actor, active.area) == true then
+            and not gone(active.area) and U.field(active.area,'bEnabled') ~= false and overlaps(actor, active.area) == true then
             return active.area
         end
         local area, checked = nearbyArea(actor, world)
@@ -316,12 +329,28 @@ function LionStage.new(options)
         if #record.parts > 0 and (type(now) ~= 'number' or type(record.closedAt) ~= 'number'
             or now-record.closedAt < FADE_SECONDS) then return end
         local remaining = {}
-        for _, actor in ipairs(record.parts) do
-            if U.inWorld(actor, record.world) and not destroy(actor) then remaining[#remaining+1] = actor end
+        local pendingLinks = false
+        for _, piece in ipairs(record.parts) do
+            if not gone(piece.actor) then
+                -- Links are listed first. Keep their poles until link destruction is confirmed
+                -- so a retry can still verify both endpoints.
+                if not piece.link and pendingLinks then
+                    remaining[#remaining+1] = piece
+                elseif not ownsPiece(record, piece.actor, piece.link) then
+                    record.incomplete = true
+                elseif not destroy(piece.actor) then
+                    remaining[#remaining+1] = piece
+                    if piece.link then pendingLinks = true end
+                end
+            end
         end
         record.parts = remaining
         if #remaining == 0 and destroy(record.area) then
-            say('舞狮场地与已登记自有桩、连接清理 读回=true')
+            if record.incomplete then
+                say('舞狮场地已清理；仅回收归属可确认的桩和连接')
+            else
+                say('舞狮场地与已登记自有桩、连接清理 读回=true')
+            end
             active = nil
         end
     end

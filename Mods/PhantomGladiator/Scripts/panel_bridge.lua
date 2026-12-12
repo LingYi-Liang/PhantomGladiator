@@ -13,7 +13,10 @@ local KEEP_COMMANDS = 500
 local JOURNAL, COMPACT = "command-journal.tsv", "command-journal.compact.tsv"
 -- Status entries per write. The panel reports about 120 today; v0.36.0 went past the old cap of 100
 -- and each Lua state dropped a random few (the battle clock, fun_supported, current_count...).
-local MAX_STATUS, MAX_STATUS_BYTES = 384, 65536
+local MAX_STATUS, SHORT_STATUS_BYTES, MAX_STATUS_BYTES = 384, 65536, 262144
+-- Protocol lists, not prose. unit-rules.tsv is bounded to 128 KiB and the
+-- camera sends at most 24 candidates. Keep both complete when shortening messages.
+local LIST_BYTES = {unit_rules=131072,track_targets=32768}
 local MAX_COUNT = 100   -- units per summon, as arena_controller.lua MAX_BATCH
 local ACTIONS = { spawn = true, queue_spawn = true, set_summon_queue = true, configure_summon_queue=true,cancel_summon_queue = true, start = true, stop = true, refresh_catalog = true, set_unit_rule = true,
     hun_body_probe=true,manage_companion=true,summon_mu_companion=true,
@@ -189,7 +192,7 @@ function Bridge:_writeVerified(name, content, append, previous)
         return false, "write/flush/close not confirmed: " .. clean(writeError or flushError or closeError or "I/O failure")
     end
     local expected = append and (previous .. content) or content
-    local readback, readError = self:_read(name, (name == JOURNAL or name == COMPACT) and MAX_JOURNAL or 65536)
+    local readback, readError = self:_read(name, (name == JOURNAL or name == COMPACT) and MAX_JOURNAL or name == "status.tsv" and MAX_STATUS_BYTES or SHORT_STATUS_BYTES)
     if readback ~= expected then return false, "readback differs: " .. clean(readError or "content mismatch") end
     return true
 end
@@ -422,7 +425,12 @@ function Bridge:_writeStatus()
             end
             if type(key) == "string" and #key <= 64 and key:match("^[%w_]+$")
                 and (type(value) == "string" or type(value) == "number" or type(value) == "boolean") then
-                values[key], count = clean(value), count + 1
+                local bound=LIST_BYTES[key]
+                if bound and #tostring(value)>bound then
+                    self:_unknown('status list exceeds limit: '..key)
+                    return -- do not publish a partial set as a new snapshot
+                end
+                values[key], count = clean(value,bound), count + 1
             end
         end
     end
@@ -433,11 +441,14 @@ function Bridge:_writeStatus()
     table.sort(keys)
     for _, key in ipairs(keys) do lines[#lines + 1] = key .. "\t" .. values[key] end
     local payload=table.concat(lines,"\n").."\n"
-    if #payload>MAX_STATUS_BYTES then
-        -- Keep all scalar state keys within the backend's read limit, even with many long messages.
-        for i,key in ipairs(keys)do lines[i]=key.."\t"..clean(values[key],96) end
+    if #payload>SHORT_STATUS_BYTES then
+        -- Retain the old small envelope for scalar-only traffic.
+        for i,key in ipairs(keys)do
+            if not LIST_BYTES[key] then lines[i]=key.."\t"..clean(values[key],96) end
+        end
         payload=table.concat(lines,"\n").."\n"
     end
+    if #payload>MAX_STATUS_BYTES then self:_unknown("status snapshot exceeds read limit");return end
     if payload==self.lastStatus and self:_read("status.tsv",MAX_STATUS_BYTES)==payload then return end
     local written,errorText=self:_writeVerified("status.tsv",payload,false)
     if written then self.lastStatus=payload

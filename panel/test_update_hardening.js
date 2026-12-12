@@ -134,6 +134,10 @@ for (const lang of ["zh", "en"]) {
   for (const lang of ["zh", "en"]) {
     i18n.set(lang);
     assert(context.componentsHTML(true).includes('data-action="uninstall-components"'));
+    context.S.components[1].missingScript = "hook_registry.lua";
+    const incomplete = context.componentsHTML(true);
+    assert(incomplete.includes("hook_registry.lua") && !incomplete.includes(i18n.t("comp.outdated")));
+    delete context.S.components[1].missingScript;
     assert(!context.componentsHTML().includes('data-action="uninstall-components"'), "onboarding stays focused on installation");
     context.S.gameRunning = true;
     context.openUninstall();

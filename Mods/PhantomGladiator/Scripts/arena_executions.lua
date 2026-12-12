@@ -530,6 +530,7 @@ function Exec.new(options)
         if not sameExecutor(body) or not ownsComponent(body,body) then return false end
         -- This is the temporary pose driver. When the game cannot hide it, drop its
         -- render asset before retrying removal. No NPC mesh or shared asset is edited.
+        if body.poleQueries then call(body.comp,'SetCollisionEnabled',0) end
         if not hideBody(body.comp) then call(body.comp,'SetSkeletalMeshAsset',nil) end
         call(body.comp,'K2_DestroyComponent',body.comp)
         local gone=bodyGone(body)
@@ -761,6 +762,57 @@ function Exec.new(options)
             return nil
         end
         local pose={}
+        -- The rendered character follows this transient skeleton. Once it lands,
+        -- let the *same moving bones* answer both the native projectile's HitTrace
+        -- and Explosion_Pole's CharacterMesh overlap. No extra actor or capsule.
+        function pose:enablePoleHits()
+            if not body or not sameExecutor(body) or not ownsComponent(body,body)
+                or U.key(weak(U.field(body.main,'LeaderPoseComponent')))~=body.key then return false end
+            if body.poleQueries~=nil then return body.poleQueries end
+            body.poleQueries=false
+            local mesh=body.comp
+            -- PhysicsAsset belongs to the skeletal mesh asset. The transient
+            -- component can override it, but has no reflected GetPhysicsAsset.
+            local physics=U.field(mesh,'PhysicsAssetOverride')
+            local source='组件覆盖'
+            if not U.valid(physics) then
+                local _,asset=call(mesh,'GetSkeletalMeshAsset')
+                asset=U.unwrap(asset)
+                physics=U.field(asset,'PhysicsAsset')
+                if not U.valid(physics) then
+                    local ok,value=call(asset,'GetPhysicsAsset')
+                    physics=ok and U.unwrap(value) or nil
+                end
+                source='模型自带'
+            end
+            if not U.valid(physics) then
+                local original=object('/HuaShira/Characters/Hero/Hero_Hun/Hero_Hun_PhysicsAsset.Hero_Hun_PhysicsAsset')
+                source='未读回'
+                if U.valid(original) and call(mesh,'SetPhysicsAsset',original,false)
+                    and U.key(U.field(mesh,'PhysicsAssetOverride'))==U.key(original) then
+                    physics=original
+                    source='备用覆盖'
+                end
+            end
+            local ready=U.valid(physics) and call(mesh,'SetCollisionEnabled',0)
+                and call(mesh,'SetGenerateOverlapEvents',false)
+                and call(mesh,'SetCollisionResponseToAllChannels',0)
+                and call(mesh,'SetCollisionObjectType',16)
+                and call(mesh,'SetCollisionResponseToChannel',14,1)
+                and call(mesh,'SetCollisionEnabled',1)
+            local _,kind=call(mesh,'GetCollisionObjectType')
+            local _,enabled=call(mesh,'GetCollisionEnabled')
+            local _,trace=call(mesh,'GetCollisionResponseToChannel',14)
+            ready=ready and kind==16 and enabled==1 and trace==1
+            if not ready then call(mesh,'SetCollisionEnabled',0) end
+            body.poleQueries=ready
+            local react=U.field(actor,'Hitreact Component')
+            local read,eligible=call(react,'GetBodyDataForOverlap',mesh,{})
+            say('桩上受击骨架 actor='..body.executorKey..' 物理='..tostring(U.valid(physics))
+                ..' 查询='..tostring(ready)..' 范围部位='..(read and tostring(eligible) or '未读回')
+                ..' 来源='..source..' 资源='..(U.valid(physics) and short(physics) or '无'))
+            return ready
+        end
         function pose:position()
             if not body or U.key(weak(U.field(body.main,'LeaderPoseComponent')))~=body.key then return nil end
             local ok,value=call(body.comp,'GetPosition')

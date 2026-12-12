@@ -506,7 +506,7 @@ class Bridge:
 
     def _path(self, name):
         # All caller-supplied unit IDs stay inside TSV fields, never file paths.
-        if name not in {"companion-roster.tsv", "companion-roster.tsv.bak", "arena-roster.tsv", "arena-roster.tsv.bak", "companion-squad-settings.tsv", "teleport-keybinds-state.tsv", "hun-profile.json", "hun-queued-loadout.tsv", "command-journal.tsv", "codex-icons.tsv", "home-levels.tsv", "stat-custom-request.tsv", "stat-match-settings.tsv", "companion-stats-request.tsv", "companion-stats-settings.tsv", "ai-params-request.tsv", "ai-params-settings.tsv", "catalog.tsv", "catalog.tsv.partial", "codex.tsv", "codex-locations.tsv", "status.tsv", "inbox.tsv", "inbox.session.tsv", "ack.tsv", "inventory-report.json", "unit-evidence.json", "native-table-catalog.tsv", "decrypted-directory.tsv", "decrypted-directory-report.json", "unit-keybinds.tsv", "unit-keybinds-state.tsv", "function-keybinds.tsv", "function-keybinds.tsv.bak", "function-keybinds-state.tsv", "keybinds.tsv", "monster-pools.tsv", "monster-pools-state.tsv", "match-report.json", "match-report.json.bak"}:
+        if name not in {"companion-roster.tsv", "companion-roster.tsv.bak", "arena-roster.tsv", "arena-roster.tsv.bak", "companion-squad-settings.tsv", "teleport-keybinds-state.tsv", "hun-profile.json", "hun-queued-loadout.tsv", "command-journal.tsv", "codex-icons.tsv", "home-levels.tsv", "stat-custom-request.tsv", "stat-match-settings.tsv", "companion-stats-request.tsv", "companion-stats-settings.tsv", "ai-params-request.tsv", "ai-params-settings.tsv", "ai-params-settings.tsv.previous", "catalog.tsv", "catalog.tsv.partial", "codex.tsv", "codex-locations.tsv", "status.tsv", "inbox.tsv", "inbox.session.tsv", "ack.tsv", "inventory-report.json", "unit-evidence.json", "native-table-catalog.tsv", "decrypted-directory.tsv", "decrypted-directory-report.json", "unit-keybinds.tsv", "unit-keybinds-state.tsv", "function-keybinds.tsv", "function-keybinds.tsv.bak", "function-keybinds-state.tsv", "keybinds.tsv", "monster-pools.tsv", "monster-pools-state.tsv", "match-report.json", "match-report.json.bak"}:
             raise ValidationError("unknown runtime file")
         path = self.runtime / name
         if path.resolve().parent != self.runtime:
@@ -1071,7 +1071,7 @@ class Bridge:
 
     def game_status(self):
         try:
-            text = bounded_read(self._path("status.tsv"), 65536)
+            text = bounded_read(self._path("status.tsv"), 256 << 10)  # panel_bridge.lua includes two complete lists
             if text is None:
                 return {"online": False, "ready": False, "game_session": None, "state": "unavailable", "message": "等待游戏写入状态", "age_seconds": None}
             values = {}
@@ -1095,7 +1095,7 @@ class Bridge:
             return {"online": connected, "ready": ready, "game_session": session, "state": values.get("state", "unknown"),
                     "message": values.get("message", ""), "age_seconds": age,
                     "values": values, "status": values}
-        except (OSError, UnicodeError, ValueError, KeyError) as error:
+        except (OSError, UnicodeError, ValueError, KeyError, csv.Error) as error:
             return {"online": False, "ready": False, "game_session": None, "state": "invalid_status", "message": str(error), "age_seconds": None}
 
     def _validate(self, request, *, frozen_hun=None):
@@ -1940,7 +1940,21 @@ class Bridge:
 
     def ai_params(self):
         """The AI parameter values the mod saved (ai_params.lua, Runtime/ai-params-settings.tsv)."""
-        text = (bounded_read(self._path("ai-params-settings.tsv"), 65536) or "").replace("\r\n", "\n")
+        path = self._path("ai-params-settings.tsv")
+        text = bounded_read(path, 65536)
+        if text is None:
+            # Lua briefly moves the old settings aside before publishing a new file.
+            # A concurrent read (or interrupted save) must not open a blank draft.
+            previous = bounded_read(self._path("ai-params-settings.tsv.previous"), 65536)
+            text = bounded_read(path, 65536)
+            if text is None:
+                text = previous
+        if text is not None:
+            text = text.replace("\r\n", "\n")
+            if not text.startswith("AIParamsV1\n") or not text.endswith("\n"):
+                raise ValidationError("AI 参数文件未完整读回，请稍后重试")
+        else:
+            text = ""
         values = {}
         for line in text.split("\n")[1:]:
             name, _, raw = line.partition("\t")

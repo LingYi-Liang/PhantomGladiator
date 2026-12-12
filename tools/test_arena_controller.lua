@@ -109,6 +109,79 @@ do
     assert(#h.arena:status(true).roster==0 and not h.arena:removeRosterUnit(row.id).ok and actor.alive)
     print('PASS targeted roster removal rejects actor reuse and another world')
 end
+do
+    -- Both old actors and their world can outlive the new map's ready notification.
+    local h=fixture();local map=h.world
+    h.options.getWorld=function()return map end
+    assert(h.arena:spawn(nil,'blue',1).ok and h.arena:spawn(nil,'red',1).ok)
+    local actors=h.actors
+    local oldBlue=actors[1]
+    assert(h.arena:start().ok)
+    local attacks=stageCount(h,'attack')
+    h.options.now=function()return 21 end
+    assert(h.arena:status().battle_clock=='running')
+    h.arena:setRelayPending(true,2,3,'A')
+    map={alive=true}
+    h.arena:tickReinforcements()
+    local members,state=h.arena:snapshot()
+    assert(#members==0 and state.total==0 and not state.battle_active and state.winner==nil
+        and state.battle_seconds==0 and state.battle_clock=='' and state.owned_records==0
+        and state.dead_count==0 and state.unreadable_count==0 and state.summon_count==0)
+    assert(not h.arena:start().ok and stageCount(h,'attack')==attacks)
+    assert(h.arena:actorOf(tostring(oldBlue))==nil and oldBlue.alive and actors[2].alive)
+    assert(h.arena:stop().ok and stageCount(h,'destroy')==0)
+    -- A fresh match can start with new actors in the current world.
+    h.options.spawnClass=function()
+        local a={alive=true,name='new-'..(#actors+1)}
+        actors[#actors+1]=a;return a
+    end
+    assert(h.arena:spawn(nil,'red',1).ok and h.arena:spawn(nil,'blue',1).ok)
+    assert(h.arena:start().ok and stageCount(h,'attack')==attacks+2)
+    assert(h.arena:stop().ok and stageCount(h,'destroy')==2 and oldBlue.alive and actors[2].alive)
+    print('PASS map change drops old members, battle and commands without destroying actors in the old world')
+end
+for _,team in ipairs({'red','blue','neutral','companion'})do
+    local h=fixture();assert(h.arena:spawn(nil,team,1).ok)
+    local a=h.actors[1]
+    -- Same address, different full name. Direct cleanup is exercised before a status refresh.
+    a.name='other-native-actor'
+    local result
+    if team=='companion' then result=h.arena:clearCompanions()
+    elseif team=='neutral' then result=h.arena:clearNeutral()
+    else result=h.arena:stop() end
+    assert(result.ok and result.destroyed_count==0 and stageCount(h,'destroy')==0 and a.alive)
+    assert(h.arena:status().owned_records==0)
+end
+do
+    local h=fixture();assert(h.arena:spawn(nil,'blue',1).ok and h.arena:spawn(nil,'red',1).ok)
+    local blue=h.actors[1];local named=h.options.name
+    h.options.name=function(a)if a~=blue then return named(a) end end
+    local members,s=h.arena:snapshot()
+    assert(#members==1 and s.blue_count==0 and s.blue_unreadable==1 and s.owned_records==2)
+    assert(not h.arena:start().ok and stageCount(h,'attack')==0)
+    local stop=h.arena:stop()
+    assert(not stop.ok and stop.remaining_count==1 and blue.alive and not h.actors[2].alive)
+    h.options.name=named
+    assert(h.arena:status().blue_count==1 and h.arena:stop().ok and not blue.alive)
+    print('PASS cleanup ignores a changed identity and waits for an unreadable owned actor')
+end
+do
+    local frame,reads={}, {player=0,world=0,name=0}
+    local h=fixture({lookupFrame=function()return frame end})
+    assert(h.arena:spawn(nil,'blue',1).ok and h.arena:spawn(nil,'red',1).ok)
+    local a=h.actors[1]
+    function h.options.getPlayer()reads.player=reads.player+1;return h.player end
+    function h.options.getWorld()reads.world=reads.world+1;return h.world end
+    function h.options.name(unit)reads.name=reads.name+1;return unit.name end
+    for _=1,2000 do assert(h.arena:actorOf(tostring(a))==a) end
+    print(('MEASURE 2000 indexed reads in one support frame: player=%d world=%d fullName=%d'):format(reads.player,reads.world,reads.name))
+    assert(reads.world==1 and reads.player==1 and reads.name==1)
+    a.alive=false;assert(h.arena:actorOf(tostring(a))==nil);a.alive=true
+    frame={};assert(h.arena:actorOf(tostring(a))==a and reads.world==2 and reads.name==2)
+    a.name='changed-in-same-support-frame'
+    assert(not h.arena:start().ok and stageCount(h,'attack')==0)
+    assert(h.arena:actorOf(tostring(a))==nil and h.arena:stop().ok and a.alive)
+end
 local warningSpawn=fixture({activate=function()return true,'activated','数值未统一，已回滚到原生值' end})
 assert(warningSpawn.arena:spawn(nil,'blue',1).ok)
 local warningResult=warningSpawn.arena:spawn(nil,'red',1)

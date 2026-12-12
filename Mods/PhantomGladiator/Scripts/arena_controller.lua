@@ -124,6 +124,29 @@ function Arena.new(options)
         local ok,name=invoke('name',actor)
         if ok and type(name)=='string' and name~='' and name~='nil' and not name:lower():match('^unknown%(') then return name end
     end
+    local function currentRosterWorld()
+        local gotPlayer,player=invoke('getPlayer')
+        if not gotPlayer or live(player)~=true then return end
+        local gotWorld,world=invoke('getWorld',player)
+        if gotWorld and live(world)==true then return actor_key(world),world end
+    end
+    -- A live UObject and a reused address can both pass IsValid. Require the
+    -- registration's world and full actor name before allowing it to participate.
+    local function registered(unit,worldKey,world,key)
+        if not world then return nil end
+        if worldKey and unit.rosterWorld then
+            if worldKey~=unit.rosterWorld then return false end
+        elseif world~=unit.rosterWorldRef and (unit.rosterWorld or worldKey or options.inCompanionWorld) then
+            return nil -- no comparable world identity: wait rather than losing or acting on the entry
+        end
+        local actor=unit.actor
+        key=key or actor_key(actor)
+        local name=knownName(actor)
+        if unit.rosterKey and key and unit.rosterKey~=key or unit.rosterName and name and unit.rosterName~=name then return false end
+        if not key or not name or not (unit.rosterKey or unit.rosterName) then return nil end
+        unit.rosterKey,unit.rosterName=key,name
+        return true
+    end
     local function pendingIdentity(unit)
         if not unit.pendingOwner then return true end
         local key,name=actor_key(unit.actor),knownName(unit.actor)
@@ -253,7 +276,31 @@ function Arena.new(options)
     end
     local function unit_by_key(key)
         local unit=roster_by_key(key)
-        if unit and not unit.pendingOwner then return unit end
+        if not unit or unit.pendingOwner then return end
+        if unit.identityUnknown then
+            -- A phase handoff can be queried again before the next roster publication.
+            if registered(unit,currentRosterWorld())==true then return unit end
+            return
+        end
+        -- The caller's synchronous support pass supplies a fresh table; asynchronous
+        -- engine hooks and operations with native writes do not reuse its positive reads.
+        local frame=not busy and options.lookupFrame and options.lookupFrame()
+        if type(frame)~='table' then
+            if registered(unit,currentRosterWorld())==true then return unit end
+            return
+        end
+        local cache=frame.arenaOwnership
+        if not cache or cache.owner~=instance or cache.revision~=rosterRevision then
+            local worldKey,world=currentRosterWorld()
+            if not world then return end
+            cache={owner=instance,revision=rosterRevision,worldKey=worldKey,world=world,checked={}}
+            frame.arenaOwnership=cache
+        end
+        if cache.checked[unit] then
+            if live(unit.actor)==true then return unit end
+            cache.checked[unit]=nil;return
+        end
+        if registered(unit,cache.worldKey,cache.world)==true then cache.checked[unit]=true;return unit end
     end
 
     local function notify_units()
@@ -269,7 +316,8 @@ function Arena.new(options)
             end
             if options.onUnitsChanged and not unit.pendingOwner then
                 copy[#copy+1]={actor=unit.actor,team=unit.team,class_path=unit.class_path,formation=unit.formation,
-                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true,stand=unit.stand==true,reserve=unit.dormant==true or unit.reserveUnknown==true}
+                    formationGroup=group,summoner=unit.summoner,aid=unit.aid==true,stand=unit.stand==true,
+                    reserve=unit.identityUnknown==true or unit.dormant==true or unit.reserveUnknown==true}
             end
         end
         if not options.onUnitsChanged then return true end
@@ -286,21 +334,38 @@ function Arena.new(options)
         return n
     end
 
+    local lastWorldKey
     local function prune()
-        local kept, changed
+        if #units==0 and not battleActive then return true end
+        local worldKey,world=currentRosterWorld()
+        if worldKey and lastWorldKey and worldKey~=lastWorldKey then
+            finishReport({reason='world_changed'})
+            battleActive=false;fight={};relay={enabled=false,blue=0,red=0}
+            if state=='battle_requested' then state='idle' end
+        end
+        if worldKey then lastWorldKey=worldKey end
+        local kept,changed,unread
         for i, unit in ipairs(units) do
             -- 有效性读回未知时保留所有权，不能把回调错误当作已销毁。
-            local gone,proof=removed(unit.actor)
-            if gone==false and unit.pendingOwner and pendingIdentity(unit)==false then gone,proof=true,'待定召唤物身份已更换' end
+            local matches=registered(unit,worldKey,world)
+            local gone,proof
+            if matches==false then gone,proof=true,'所属地图或登记身份已更换'
+            else gone,proof=removed(unit.actor) end
             if gone==true then
                 if not kept then
                     kept={};for j=1,i-1 do kept[#kept+1]=units[j] end
                 end
                 changed=true;log('移出已销毁登记：'..tostring(unit.class_path)..'；读回='..proof)
-            elseif kept then kept[#kept+1]=unit end
+            else
+                local unknown=matches~=true
+                if unknown~=(unit.identityUnknown==true) then changed=true end
+                unit.identityUnknown=unknown or nil
+                unread=unread or unknown
+                if kept then kept[#kept+1]=unit end
+            end
         end
         if changed then
-            units = kept
+            if kept then units=kept end
             notify_units()
             if not failedFormation and arena_records()==0 and state=="cleanup_pending" then
                 state=lastRestoreConfirmed and "idle" or "restore_pending"
@@ -308,6 +373,7 @@ function Arena.new(options)
                 log(message)
             end
         end
+        return not unread,worldKey,world
     end
 
     local function response(ok, text, extra)
@@ -393,27 +459,29 @@ function Arena.new(options)
     local function memberRow(unit,isStand)
         return {actor=unit.actor,team=unit.team,class_path=unit.class_path,dual=unit.companionSpec~=nil,formation=unit.formation,
             formationGroup=unit.formationGroup,summoner=unit.summoner,stand=isStand,
-            reserve=unit.dormant==true or unit.reserveUnknown==true or isStand,untargetable=unit.untargetable==true,aid=unit.aid==true}
+            reserve=unit.identityUnknown==true or unit.dormant==true or unit.reserveUnknown==true or isStand,untargetable=unit.untargetable==true,aid=unit.aid==true}
     end
     function instance:members()
         prune()
         local copy={}
         for _,unit in ipairs(units) do
-            if not unit.pendingOwner then copy[#copy+1]=memberRow(unit,stand(unit)) end
+            if not unit.pendingOwner then
+                if not unit.identityUnknown then copy[#copy+1]=memberRow(unit,stand(unit))
+                elseif unit.team=='companion' or unit.formationGroup then copy[#copy+1]=memberRow(unit,unit.stand) end
+            end
         end
         return copy
     end
 
     -- A submitted unit identifier binds to one owned actor in this controller's lifetime.
     -- Escorts and skill summons stay attached to the explicit spawning record.
-    local function registerRoster(unit, worldKey, parent)
+    local function registerRoster(unit, worldKey, parent,world,noRoster)
         local ordinals=rosterOrdinals[unit.team]
-        if not ordinals then return end
-        unit.rosterWorld=worldKey
+        unit.rosterWorld,unit.rosterWorldRef=worldKey,world or (parent and parent.rosterWorldRef)
         unit.rosterKey=actor_key(unit.actor)
-        unit.rosterName=actor_name(unit.actor)
+        unit.rosterName=knownName(unit.actor)
         unit.rosterParent=parent
-        if parent then return end
+        if not ordinals or parent or noRoster then return end
         rosterSerial=rosterSerial+1
         unit.rosterId='A'..rosterSerial
         local ordinal=(ordinals[unit.class_path] or 0)+1
@@ -429,13 +497,14 @@ function Arena.new(options)
     function instance:adoptSummon(actor,parent,classPath,evidence,side)
         local childKey,parentKey=actor_key(actor),actor_key(parent)
         if not childKey or not parentKey or childKey==parentKey then return {ok=false,message='召唤关系对象无效'} end
+        local worldKey,world=currentRosterWorld()
         local pending=roster_by_key(childKey)
         if pending and not pending.pendingOwner then
-            if actor_key(pending.actor)==childKey then return {ok=true,existing=true} end
+            if registered(pending,worldKey,world,childKey)==true then return {ok=true,existing=true} end
             return {ok=false,message='召唤物登记身份未确认'}
         end
-        local owner=unit_by_key(parentKey)
-        if not owner or actor_key(owner.actor)~=parentKey then return {ok=false,message='召唤者不在本擂台，未接管单位'} end
+        local owner=roster_by_key(parentKey)
+        if not owner or owner.pendingOwner or registered(owner,worldKey,world,parentKey)~=true then return {ok=false,message='召唤者不在本擂台，未接管单位'} end
         if pending and (pending.pendingOwner~=owner or pending.class_path~=classPath or pendingIdentity(pending)~=true) then
             return {ok=false,message='待定召唤物归属变化，暂缓分队'}
         end
@@ -553,6 +622,8 @@ function Arena.new(options)
         if battleActive~=started or busy~=locked or revision~=rosterRevision or not fighting(unit)or not targetable(target)
             or not opening and action_busy(unit) then return false end
         if keep_opponent(target,true) or (previous~=target and keep_opponent(previous,true)) then return false end
+        local worldKey,world=currentRosterWorld()
+        if registered(unit,worldKey,world)~=true or registered(target,worldKey,world)~=true then return false end
         local called,verified
         if opening then
             local function current(afterRequest)
@@ -671,9 +742,10 @@ function Arena.new(options)
     end
     -- The unit a fighting unit acts against when one of its skills asks for "the player" (player_aim.lua): its
     -- assigned opponent while alive, else the nearest living, shown unit of the other side; nil when none.
-    function instance:actorOf(key)
+    function instance:actorOf(key,team)
         local unit=key and unit_by_key(key)
-        return unit and unit.actor or nil
+        if unit and (team==nil or unit.team==team) then return unit.actor end
+        return nil
     end
     -- Only verified principal summons are eligible. A phase change keeps its original recipe.
     function instance:companionSquad()
@@ -884,7 +956,7 @@ function Arena.new(options)
                 end
             end
         end
-        if not candidate or rosterRevision~=revision or busy then return end
+        if not candidate or rosterRevision~=revision or busy or registered(candidate,currentRosterWorld())~=true then return end
         candidate.retireAt=now+5
         local called=invoke('destroy',candidate.actor)
         local gone,proof=removed(candidate.actor)
@@ -894,7 +966,7 @@ function Arena.new(options)
 
     function instance:tickReinforcements()
         if not battleActive or busy or state=='cleanup_pending' or state=='restore_pending' or spawn_block() then return end
-        prune()
+        if not prune() or not battleActive then return end
         local revision=rosterRevision
         local active,participants={},{}
         for _,unit in ipairs(units) do
@@ -1443,7 +1515,7 @@ function Arena.new(options)
                     local unit={actor=actor,team=team,slot=slot,class_path=unitPath,needsJoin=battleActive,companionSpec=spec,
                         formationGroup=group,reportEscort=escort~=nil}
                     units[#units+1]=unit
-                    if not escort or parent then registerRoster(unit,actor_key(world),parent) end
+                    registerRoster(unit,actor_key(world),parent,world,escort and not parent)
                     if group and group.retire then
                         local got,name=invoke('name',actor)
                         if got and type(name)=='string' and name~='' then units[#units].formationName=name end
@@ -1687,6 +1759,7 @@ function Arena.new(options)
             -- Move the existing roster slot and its saved recipe before any native retirement callback.
             -- From here on, only the captured outgoing actors can be destroyed.
             unit.actor,unit.key,unit.class_path=new,newKey,path;retiring[newKey]=nil
+            unit.rosterKey,unit.rosterName,unit.rosterWorld,unit.rosterWorldRef=newKey,newName,worldKey,world
             for key,item in pairs(outgoing)do retiring[key]=item end
             syncPending=true
             local ran,detail=pcall(recoverRetired)
@@ -1701,7 +1774,7 @@ function Arena.new(options)
 
     function instance:start()
         return run(function()
-            prune()
+            if not prune() then return response(false,'参赛者所属地图或登记身份尚未读回，暂不开战') end
             local block=spawn_block()
             if block then return response(false,block,{uncertain=true}) end
             if failedFormation or state=="cleanup_pending" or state=="restore_pending" then
@@ -1860,15 +1933,15 @@ function Arena.new(options)
                 local before = live(unit.actor)
                 if cleanupTeam(unit) == "companion" then companions[#companions + 1] = unit
                 elseif before == true then
-                    local matches=pendingIdentity(unit)
+                    local matches=registered(unit,currentRosterWorld())
                     local okDestroy,detail
                     if matches then okDestroy,detail=invoke("destroy",unit.actor) end
                     local after = live(unit.actor)
                     local gone,proof=removed(unit.actor)
-                    if matches==false then gone,proof=true,'待定召唤物身份已更换' end
+                    if matches==false then gone,proof=true,'所属地图或登记身份已更换，解除登记' end
                     log("清理 actor=" .. (after == true and actor_name(unit.actor) or "invalid_or_unreadable")
                         .. " 调用=" .. tostring(okDestroy) .. " 有效性读回=" .. tostring(after) .. " 销毁读回="..proof.." detail=" .. tostring(detail))
-                    if gone == true then destroyed = destroyed + 1 else kept[#kept + 1] = unit end
+                    if gone~=true then kept[#kept+1]=unit elseif matches~=false then destroyed=destroyed+1 end
                 elseif before == false then destroyed = destroyed + 1
                 else kept[#kept + 1] = unit end
             end
@@ -1893,7 +1966,8 @@ function Arena.new(options)
                 queen=require('companion_profile').second
                 local owners={}
                 for _,unit in ipairs(units)do
-                    if unit.team==which and unit.class_path==queen and removed(unit.actor)==false then owners[#owners+1]=unit.actor end
+                    if unit.team==which and unit.class_path==queen and removed(unit.actor)==false
+                        and registered(unit,currentRosterWorld())==true then owners[#owners+1]=unit.actor end
                 end
                 if #owners>0 then
                     local ok,current=invoke('getWorld')
@@ -1904,16 +1978,16 @@ function Arena.new(options)
             for _,unit in ipairs(units) do
                 if cleanupTeam(unit)~=which then kept[#kept+1]=unit
                 else
-                    local matches=pendingIdentity(unit)
+                    local matches=registered(unit,currentRosterWorld())
                     if matches and removed(unit.actor)==false then
                         if queen and unit.class_path==queen then
                             if world then retire(unit.actor,world,true,groups) end
                         else invoke('destroy',unit.actor) end
                     end
                     local gone,proof=removed(unit.actor)
-                    if matches==false then gone,proof=true,'待定召唤物身份已更换' end
+                    if matches==false then gone,proof=true,'所属地图或登记身份已更换，解除登记' end
                     log(label..'清理读回 actor='..actor_name(unit.actor)..'；'..proof)
-                    if gone==true then destroyed=destroyed+1
+                    if gone==true then if matches~=false then destroyed=destroyed+1 end
                     else kept[#kept+1]=unit;pending=pending+1 end
                 end
             end
@@ -1936,16 +2010,8 @@ function Arena.new(options)
         relay.blue=relay.enabled and blue or 0;relay.red=relay.enabled and red or 0
     end
 
-    local function currentRosterWorld()
-        local gotPlayer,player=invoke('getPlayer')
-        if not gotPlayer or live(player)~=true then return end
-        local gotWorld,world=invoke('getWorld',player)
-        if gotWorld then return actor_key(world),world end
-    end
-
     local function readStatus(members,roster)
-        prune()
-        local rosterWorld=roster and currentRosterWorld()
+        local _,rosterWorld=prune()
         local blue, red, neutral, unreadable, dead,neutralOwned,summons = 0, 0, 0, 0, 0,0,0
         local companions,companionOwned,reserve,stands,aids=0,0,0,0,0
         local unread={}
@@ -1954,9 +2020,14 @@ function Arena.new(options)
             if unit.summoner then summons=summons+1 end
             if unit.team=='neutral' then neutralOwned=neutralOwned+1 end
             if unit.team=='companion' then companionOwned=companionOwned+1 end
-            local alive,proof,hp=alive_readback(unit)
-            local isStand=stand(unit)
-            local hidden=not isStand and alive==true and dormant(unit)
+            local alive,proof,hp,isStand,hidden
+            if unit.identityUnknown then
+                proof='所属地图或登记身份暂不可读';isStand=unit.stand
+            else
+                alive,proof,hp=alive_readback(unit)
+                isStand=stand(unit)
+                hidden=not isStand and alive==true and dormant(unit)
+            end
             if isStand or alive==false then unit.reserveUnknown=nil end
             if alive~=nil and hidden~=nil and hidden~=(unit.dormant==true) then
                 log((hidden and '备用召唤物（隐藏、AI 未启动），不计存活 team=' or '备用召唤物登场，计入存活 team=')..unit.team..' actor='..actor_name(unit.actor))
@@ -1972,7 +2043,7 @@ function Arena.new(options)
                 elseif unit.team == "companion" then companions = companions + 1 else neutral = neutral + 1 end
             elseif alive==false then dead=dead+1
             else unreadable=unreadable+1;unread[unit.team]=(unread[unit.team] or 0)+1 end
-            if unit.countedAlive~=alive and (alive==false or unit.countedAlive==false) then
+            if not unit.identityUnknown and unit.countedAlive~=alive and (alive==false or unit.countedAlive==false) then
                 log('存活人数更新 team='..unit.team..(unit.aid and '（对面召来的帮手，不计入）' or '')..' actor='..actor_name(unit.actor)
                     ..'；读回='..proof..' alive='..tostring(alive)..'；保留所有权供清理')
             end
@@ -1981,8 +2052,8 @@ function Arena.new(options)
                 invoke('formationLifeChanged',unit.formationGroup,unit.actor,alive)
             end
             unit.countedAlive=alive
-            if members then members[#members+1]=memberRow(unit,isStand) end
-            if rosterWorld and unit.rosterId and unit.rosterWorld==rosterWorld then
+            if members and (not unit.identityUnknown or unit.team=='companion' or unit.formationGroup) then members[#members+1]=memberRow(unit,isStand) end
+            if roster and rosterWorld and unit.rosterId and unit.rosterWorld==rosterWorld then
                 roster[#roster+1]={id=unit.rosterId,team=unit.team,path=unit.class_path,ordinal=unit.rosterOrdinal,
                     helper=unit.rosterParent~=nil or unit.reportEscort==true or unit.summoner~=nil,formation=unit.formation,
                     state=alive==nil and 'unknown' or alive and 'alive' or 'down',hp=hp}
@@ -2029,7 +2100,7 @@ function Arena.new(options)
             end
             local root
             for _,unit in ipairs(units)do if unit.rosterId==id then root=unit;break end end
-            if not root then return response(false,'该单位已离场，请刷新阵容') end
+            if not root then return response(false,'该单位已离场或登记身份已变，请刷新阵容') end
             local worldKey,world=currentRosterWorld()
             if not worldKey or root.rosterWorld~=worldKey then return response(false,'单位已不在当前地图') end
 

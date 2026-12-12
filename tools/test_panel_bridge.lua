@@ -268,6 +268,34 @@ test("every status entry the panel reports is written, well past the old cap of 
     assert(#fs.files['runtime/status.tsv']<=65536,'the backend must be able to read the whole status payload')
 end)
 
+test('structured status keeps whole card rules and active camera targets, even when plain messages shrink', function()
+    local fs=filesystem()
+    local values={game_session='s',game_ready=true,track_target='93000000024',unit_rules_supported=true}
+    local b=create(fs,nil,{status=function()return values end})
+    local function verify()
+        b:tick()
+        local v=fs.files['runtime/status.tsv']
+        assert(v:match('unit_rules\t([^\n]*)\n')==values.unit_rules,'rule text was cut')
+        assert(v:match('track_targets\t([^\n]*)\n')==values.track_targets,'target list was cut')
+        assert(v:find('93000000024:BP_Monster_MaleThug_Sword_Blue_C:red',1,true))
+        assert(#v<=262144 and b.state~='unknown')
+        return v
+    end
+    local targets={}
+    for i=1,24 do targets[i]=tostring(93000000000+i)..':BP_Monster_MaleThug_Sword_Blue_C:'..(i%2==0 and 'red' or 'blue') end
+    values.track_targets=table.concat(targets,';')
+    for _,bytes in ipairs({511,512,513,4096,90000,131072})do
+        local tail=';BP_Monster_XiaoXue:entourage=on'
+        values.unit_rules=string.rep('a',bytes-#tail)..tail
+        verify()
+    end
+    for i=1,320 do values['msg'..i]=string.rep('警告',95) end
+    assert(#verify():match('msg1\t([^\n]+)')<=96)
+    values.unit_rules='BP_Monster_XiaoXue:entourage=on'
+    values.track_targets=targets[24]
+    verify()
+end)
+
 test("select_unit validates target fields but does not imply spawning", function()
     local fs, selected, spawns = filesystem(), nil, 0
     local bridge = create(fs, nil, { handlers = {

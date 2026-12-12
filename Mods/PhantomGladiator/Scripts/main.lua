@@ -84,7 +84,7 @@ local function log(msg)
     elseif not runLogWarning then runLogWarning=true;print(MOD..' 独立运行日志写入未确认；UE4SS日志仍保留\n') end
 end
 if hookRegistry then hookRegistry.log=log end
-local BUILD = "v0.40.29"
+local BUILD = "v0.40.30"
 SpawnPolicy.loadTrials(Config.RuntimePath..'/spawn-trials.tsv',log)
 SpawnPolicy.enableAllCatalog()
 log('[SpawnPolicy] 用户开启全部目录尝试召唤；总量不设上限；运行时检查Actor继承和对象有效性')
@@ -1541,6 +1541,7 @@ function arenaSupport:combatPhaseBusy(actor)
         (self.swordFormation and self.swordFormation:supportingActor(actor)) or false
 end
 arena=ArenaController.new({catalog=npcCatalog,log=log,valid=function(actor)return engineObjectState:tracked(actor)end,name=objectName,now=GameSeconds,
+    lookupFrame=function()return arenaSupport.frameContext end,
     onCompanionSummoned=function(...)if panelRuntime and panelRuntime.squad then panelRuntime.squad:added(...) end end,
     phaseBusy=function(actor)return arenaSupport:orderBusy(actor)end,
     actorKey=function(actor) checked(actor);return actor:GetAddress() end,
@@ -2172,7 +2173,27 @@ arenaSupport.lionWave=require('lion_challenge').new({world=GetCurrentWorld,hp=Ge
     companionOpponent=function(actor)return arenaSupport:skillOpponent(actor,'companion')end,
     fieldEnabled=function(actor)return not freeCamera:isFrozen() and arenaSupport:companionCanAct(actor)end,
     focusCompanion=function(actor,cubs,boss)return arenaSupport:focusLionCubs(actor,cubs,boss)end})
+-- Use the dancer's own current blackboard. A missing board and an empty target
+-- have different meanings during an exit, and a last-sensed actor is not a lock.
+function arenaSupport.lionTarget(actor)
+    local ai=GetAIComp(actor)
+    local pawn=UEObserve.field(ai,'Pawn')
+    if UEObserve.valid(pawn) and UEObserve.key(pawn)~=UEObserve.key(actor) then return nil,false end
+    local board=UEObserve.field(ai,'BlackboardComponent')
+    local key=UEObserve.key(board)
+    if not key then return nil,false end
+    local handler=UEObserve.field(UEObserve.field(actor,'Targeting Component'),'DefaultTargetHandler')
+    local bound=UEObserve.key(UEObserve.field(handler,'Blackboard'))==key
+    local slot=bound and UEObserve.field(handler,'Target Key') or FName('TargetActor')
+    local ok,value=pcall(function()return UEObserve.unwrap(board:GetValueAsObject(slot))end)
+    if not ok or UEObserve.key(UEObserve.field(ai,'BlackboardComponent'))~=key then return nil,false end
+    if UEObserve.valid(value) then return value,true end
+    return nil,bound and value==nil
+end
 arenaSupport.lionNPC=require('lion_npc').new({challenge=arenaSupport.lionWave,log=log,location=GetLocation,ground=GroundZ,
+    duelExit=require('lion_duel_exit').new({world=GetCurrentWorld,now=GameSeconds,hp=GetHP,player=GetPlayerPawn,
+        tag=function(actor,tag)return onGround:tagCount(actor,tag)end,
+        opponent=arenaSupport.lionTarget,log=log,find=StaticFindObject,fname=FName}),
     paused=function()return freeCamera:isFrozen()end,
     world=GetCurrentWorld,isDestroying=actorIsDestroying,hp=GetHP,now=GameSeconds,statics=GetGameplayStatics,
     area=function(actor,world)return arenaSupport.lionStage:areaFor(actor,world)end,
@@ -2182,7 +2203,8 @@ arenaSupport.lionNPC=require('lion_npc').new({challenge=arenaSupport.lionWave,lo
     end,
     carrier=function(actor)if mounts then return mounts:carrierOf(actor) end;return actor end,
     library=function()return StaticFindObject('/Script/ProjectPBZ.Default__PBZAbilityBlueprintLibrary')end,
-    combat=require('lion_pole_combat').new({log=log,location=GetLocation,hp=GetHP,isDestroying=actorIsDestroying,
+    combat=require('lion_pole_combat').new({log=log,now=GameSeconds,location=GetLocation,hp=GetHP,isDestroying=actorIsDestroying,
+        opponent=arenaSupport.lionTarget,aiOf=GetAIComp,world=GetCurrentWorld,
         pose=function(actor,clip,looping)if arenaExecutions then return arenaExecutions:borrowPolePose(actor,clip,looping) end end}),
     range=function(actor)
         local controller=UEObserve.field(GetAIComp(actor),'AIController')
@@ -2579,7 +2601,11 @@ local companionTargets=require('companion_target').new({log=log,world=GetCurrent
         return UEObserve.field(ai,'BlackboardComponent')
     end,
     boundHandler=function(actor,bb)return arenaSupport:targetHandler(actor,bb)end,
-    stillOwned=function(actor)return UEObserve.key(arena:actorOf(UEObserve.key(actor)))==UEObserve.key(actor)end})
+    isCompanionKey=function(key)return arena:actorOf(key,'companion')~=nil end,
+    stillOwned=function(actor)
+        local key=UEObserve.key(actor)
+        return key~=nil and UEObserve.key(arena:actorOf(key,'companion'))==key
+    end})
 arenaSupport.hunCompanionTarget=function(actor)return companionTargets:current(actor)end
 arenaSupport.companionCombatTarget=function(actor)return companionTargets:inspect(actor)end
 function arenaSupport:companionCanAct(actor)
@@ -2676,6 +2702,20 @@ arenaSupport.yubiArena=require('companion_yubi').new({log=log,world=GetCurrentWo
 arenaSupport.attackFlash=require('attack_flash').new({path=Config.RuntimePath,log=log})
 playerAim=require('player_aim').new({log=log,members=ArenaMembers,statics=GetGameplayStatics,world=function()return GetCurrentWorld() end,
     hp=GetHP,inGameThread=IsInGameThread,attackFlash=arenaSupport.attackFlash,readRelation=ReadRelation,
+    lionActive=function()
+        for _,seat in pairs(arenaSupport.lionNPC.seats)do
+            local source=seat.source
+            if source and not source.field and (source.team=='red' or source.team=='blue') then return true end
+        end
+        return false
+    end,
+    lionHit=function(owner,target,before,after)
+        local seat=arenaSupport.lionNPC.seats[UEObserve.key(target)]
+        local source=seat and seat.source
+        if source and not source.field and (source.team=='red' or source.team=='blue') then
+            require('lion_pole_reaction').impact(seat,owner,target,before,after,GameSeconds())
+        end
+    end,
     prepareMembers=function(members)
         if not arenaSupport.frameContext or members~=arenaSupport.frameContext.targetRoster then companionTargets:sync(members) end
     end,
