@@ -1,6 +1,396 @@
 {
   "versions": [
     {
+      "version": "0.40.30",
+      "modBuild": "v0.40.30",
+      "date": "2026-12-12T15:01:55+08:00",
+      "size": 109811747,
+      "sha256": "59b23f51417e478748a76f5869d043ed3e5ac72bac53bb6207f3ff939e451c87",
+      "downloads": [
+        {
+          "id": "cn1",
+          "url": "https://ghfast.top/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.30/PhantomGladiator-0.40.30-win64.zip"
+        },
+        {
+          "id": "cn2",
+          "url": "https://gh-proxy.com/https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.30/PhantomGladiator-0.40.30-win64.zip"
+        },
+        {
+          "id": "github",
+          "url": "https://github.com/LingYi-Liang/PhantomGladiator/releases/download/v0.40.30/PhantomGladiator-0.40.30-win64.zip"
+        }
+      ],
+      "notes": {
+        "zh": [
+          "助手安装与更新保护、擂台调整及分身外观修复",
+          "新增内容",
+          "本次完整更新已包含 v0.40.29 的全部 4 次热更新。即使没开自动热更新，也能一次补齐下方列出的 13 项改动。",
+          "请先关闭游戏，在助手中点「检查更新」。若更新后仍提示组件不匹配，请在设置中安装或更新模组组件。",
+          "安装组件前，助手会核对模组脚本。安装包缺件或文件损坏时会保留原安装，组件页也会标出游戏目录中缺少的脚本。",
+          "从本版更新到后续版本时，如果整包替换意外中断，再次打开助手会先检查进度，必要时恢复备份。首次升级到本版仍由旧助手执行，请等更新完成再关闭助手。",
+          "对战调整",
+          "烈焰「最后一舞」中，擂台对手处决最后一只小舞狮、拿到狮头后会尝试跳上木桩。首跳受阻时可以保留狮头，换个落点重试，最多两次。",
+          "持头者站稳后，可以沿空桩分段靠近烈焰，也能边换桩边回射。出手时机参考烈焰的前移、左移和右移招式，第二轮的前移和左移可以追加一发。",
+          "调整了持头者掉桩、阵亡和双方返回地面时的收尾。同场有多只烈焰时，分别核对对射双方和木桩归属。",
+          "桩上受击仍有已知问题。风雪刀客等角色在对射时可能没有明显的受击动作或正常扣血。",
+          "囚锋的飞面具会重新确认当前对手。短暂丢失目标时会暂停，重新锁定后继续，等待超时则收招。随从也会避开已登记为友军的红影分身，仍可攻击敌方红影。",
+          "问题修复",
+          "AI 参数读取完成后才能编辑。读取失败可以重试，避免只改一项却清掉其他设置。",
+          "修复修改多张卡片后带队、处决设置显示不全，以及多人观战切换目标时跟踪名单消失的问题。",
+          "保存怪物池或清理队列时，助手长时间没有收到完整回复会提示结果待确认，并重新读取状态。保存未确认时保留怪物池草稿。",
+          "返回传送页时重新核对键位，避免快捷键改绑后仍显示旧目的地。",
+          "换图后旧地图的单位不再计入新擂台或收到开战指令。整场清理前会逐个核对角色身份，避免误清其他单位。",
+          "修复持头者启用受击检测时读不到模型自带物理资产的问题。",
+          "热更新 0.40.29 #1 · 冷荼布置召唤点时会核对所属地图。切图后，即使旧场景物件仍在，也会在当前地图准备召唤点，并保留旧地图物件的位置。",
+          "热更新 0.40.29 #1 · 自定义 AI 参数被游戏反复重设时，助手会继续低频复查。参数名与类型读回不符时，会避开错误的字段；清空设置后仍按该角色的原值恢复。",
+          "热更新 0.40.29 #2 · 骑兵的坐骑、出生器和最后一舞的木桩现在核对所在地图。跨图残留的出生器不参与清场，旧地图木桩也不会用作首跳或被本场批量停用。",
+          "热更新 0.40.29 #2 · 火流星换图后，新的召援不会再沿用旧地图的四个召援点和阵心；本地图已确认的点位仍可使用。",
+          "热更新 0.40.29 #2 · 普通左殇在没有原生武器阵的场地摆阵时，已摆出的同类武器不再妨碍后续武器生成。保留原地图已有的武器和同图队伍的共享规则。",
+          "热更新 0.40.29 #2 · 同一角色来回切换 AI 组件后，清空自定义参数会恢复各组件自己的原值。组件停用期间已由游戏重建的数值会保留。",
+          "热更新 0.40.29 #2 · 清空擂台后再开局，留场随从不会让新局沿用上一局的数值基准。自定义属性被游戏拒绝时，一并核对并还原联动的一级数值及受限的当前资源。",
+          "热更新 0.40.29 #2 · 读取首个参赛者的数值基准时，如果游戏中途更换了属性集，助手会放弃这次混合读数，避免把两个阶段的数值套给后续角色。",
+          "热更新 0.40.29 #3 · 分身魂跟随或定格玩家外观时，会复制与身体共用姿势的独立皮肤。跟随模式也能接上换装后才加载的部件。使用替换头时，原头已关闭的投影和光追可见性也会保留。",
+          "热更新 0.40.29 #3 · 分身魂会复制以材质分区控制的部位显隐，包括 SoulVerR 的面具、袖子和护臂。跟随模式同步后续切换，定格模式保留召唤时的选择。暂时读不到部位状态时保留当前外观。",
+          "热更新 0.40.29 #3 · 分身跟随玩家换色时，材质短暂读不到又恢复后会继续同步。其他模组已替换的材质会保留。",
+          "热更新 0.40.29 #4 · 修复 SoulVerR 分身魂在定格或跟随外观时缺脸、缺裙摆的问题。分身会按玩家身上实际的挂接复制替换脸和裙摆，并保留各自的位置。",
+          "热更新 0.40.29 #4 · 只有真正显示的脸确认就绪后，分身才采用整套外观。替换脸暂未就绪时保留可见的备用脸；跟随模式可以在新脸加载后换上，定格模式保留召唤时的外观。"
+        ],
+        "en": [
+          "Safer installs and updates, arena adjustments and Hun clone fixes",
+          "What's new",
+          "This full release includes all four hotfixes for v0.40.29. You get all 13 changes listed below even if automatic hotfixes were turned off.",
+          "Close the game and choose Check for Updates in the assistant. If the assistant still reports a version mismatch afterward, install or update the mod components in Settings.",
+          "The assistant now checks mod scripts before installation. If the package is incomplete or damaged, it keeps your existing installation. The components page also identifies missing scripts in the game folder.",
+          "Starting with your next full update after this one, the assistant can recover an interrupted installation when you reopen it. Your current assistant still handles the upgrade to this version, so leave it open until the update finishes.",
+          "Combat adjustments",
+          "In Flame’s Last Dance, the arena fighter who executes the final lion cub and takes its head will try to jump onto a pole. If the first jump is blocked, the fighter can keep the head and retry from a different angle up to twice.",
+          "Once the challenger lands, they can close the gap across free poles and fire back while jumping. Shots follow the timing of the dancer’s forward, left and right moves. Forward and left moves can add a second shot in round two.",
+          "Adjusted how pole duels end when a challenger falls or dies and when the fighters return to the ground. With multiple dancers present, each duel tracks its own participants and poles.",
+          "Hit detection on poles remains a known issue. Some fighters, including the Blizzard Blademaster, may show no hit reaction or take no damage during an exchange.",
+          "Qiu Feng’s flying masks now check their target again. A mask pauses briefly if it loses its target, resumes when it regains a lock and ends the move if it times out. Companions also avoid friendly Red Shadow clones while keeping enemy clones in their target list.",
+          "Fixes",
+          "AI settings now finish loading before you can edit them. You can retry a failed read without risking the loss of other settings when you change one value.",
+          "Fixed missing team and finisher settings after editing multiple cards, and a tracking list that could disappear when switching camera targets in crowded matches.",
+          "When saving a monster pool or clearing the queue, the assistant now warns you if a complete reply takes too long and checks the result again. It keeps your pool draft until the save is confirmed.",
+          "Reopening the teleport page now refreshes key bindings so reassigned shortcuts show the correct destination.",
+          "Fighters from a previous map no longer count toward a new arena match or receive its start orders. Clearing the arena now checks each fighter’s identity to avoid removing unrelated units.",
+          "Fixed a lookup that kept the challenger’s hit detection from using the animated model’s built-in physics asset.",
+          "Hotfix 0.40.29 #1 · Leng Tu now checks which world each summon marker belongs to. After a map change she can set up markers in the current world without moving markers left in the old one.",
+          "Hotfix 0.40.29 #1 · Custom AI settings remain under periodic review if the game repeatedly resets them. The assistant verifies parameter names and readback types to avoid changing the wrong field. Clearing a setting restores that fighter’s original value.",
+          "Hotfix 0.40.29 #2 · Mounted fighters and the lion dance now verify the world of their mounts, spawners and poles. Cleanup leaves foreign spawners alone. Poles from a previous map cannot direct a first jump or be deactivated by the current arena.",
+          "Hotfix 0.40.29 #2 · After a world change, Fire Meteor’s reinforcement ability no longer receives four summon points or a center from the old world. Verified points in the current world remain available.",
+          "Hotfix 0.40.29 #2 · When regular Zuo Shang sets up a ground weapon formation, his first weapons no longer block the remaining ones from spawning. Existing native map weapons and same-world sharing are preserved.",
+          "Hotfix 0.40.29 #2 · After a fighter switches AI components and returns, clearing custom settings restores each component’s own original values. Native values rebuilt while the component was inactive are preserved.",
+          "Hotfix 0.40.29 #2 · A companion left on the field no longer carries the previous match’s stat baseline into the next arena. When a custom stat is rejected, the mod also checks and restores its derived level-one stats and affected current resources.",
+          "Hotfix 0.40.29 #2 · When capturing the first fighter’s stat baseline, a mid-read attribute-set change now invalidates the snapshot so later fighters do not inherit values mixed from two phases.",
+          "Hotfix 0.40.29 #3 · Hun clones in linked or snapshot mode now copy separately attached skin meshes that share the body’s pose. Linked clones pick up outfit parts that load later. A replacement head also respects the original head’s shadow and ray tracing visibility settings.",
+          "Hotfix 0.40.29 #3 · Hun clones now copy outfit choices controlled by mesh section visibility, including SoulVerR masks, sleeves and gauntlets. Linked clones follow later changes. Snapshot clones keep the choices made at summon time. A brief unreadable state leaves the current appearance in place.",
+          "Hotfix 0.40.29 #3 · Linked Hun clones resume following color changes when the same material becomes readable again. Materials replaced by another mod are preserved.",
+          "Hotfix 0.40.29 #4 · Fixed missing faces and skirts on Hun clones using SoulVerR in snapshot or linked mode. Clones now copy the replacement face and skirt using the attachments and offsets actually present on the player.",
+          "Hotfix 0.40.29 #4 · A clone now checks the visible face before accepting an outfit. If the replacement is not ready, the clone keeps a visible fallback. Linked clones can switch once the face loads. Snapshot clones keep their appearance from summon time."
+        ]
+      },
+      "parts": {
+        "sources": [
+          {
+            "id": "fastly",
+            "url": "https://fastly.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.30/"
+          },
+          {
+            "id": "gcore",
+            "url": "https://gcore.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.30/"
+          },
+          {
+            "id": "testingcf",
+            "url": "https://testingcf.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.30/"
+          },
+          {
+            "id": "cdn",
+            "url": "https://cdn.jsdelivr.net/gh/LingYi-Liang/PhantomGladiator@dl-0.40.30/"
+          },
+          {
+            "id": "ghfast",
+            "url": "https://ghfast.top/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.30/"
+          },
+          {
+            "id": "ghproxy",
+            "url": "https://gh-proxy.com/https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.30/"
+          },
+          {
+            "id": "github",
+            "url": "https://raw.githubusercontent.com/LingYi-Liang/PhantomGladiator/dl-0.40.30/"
+          }
+        ],
+        "files": [
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.000",
+            "size": 2097152,
+            "sha256": "77879def9277e7ceff532b84e87a957aaa0e4fe60c36a0630fa8f3155d7e52a2"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.001",
+            "size": 2097152,
+            "sha256": "c73deec4b4fb45ba6d82365511a58fe6f01b24aaffcc10b118ee20c7ac7cb01d"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.002",
+            "size": 2097152,
+            "sha256": "019cf2363bb6cbfb7dd580f867fecd8626961a0e48e0a5c5bfe70c0799d11397"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.003",
+            "size": 2097152,
+            "sha256": "6a965ad3e73d88a600f7b72ee823c7e642710ab62d1daf8c74af91456bd62926"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.004",
+            "size": 2097152,
+            "sha256": "9be51d24081cbd1d922cf2be24360ae85f7b32d060306e36148f6b827dcd8053"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.005",
+            "size": 2097152,
+            "sha256": "f355bcdad63e0f4f9de90dd2798c465cd212dab7b7a0bb92342691b429dd0c71"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.006",
+            "size": 2097152,
+            "sha256": "b974d41a473ad2c0654525216f0e8069508849eff08581eb0af544f80d0e8039"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.007",
+            "size": 2097152,
+            "sha256": "3652f83d5d4a0fa61cd590f5e5df0127e461a3d9d38f4b73ddbd201cd01a5cae"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.008",
+            "size": 2097152,
+            "sha256": "4cbb590fc3c99de44d0eb5f57a821cd01b938b607ffaf638b5ae02bf8e916322"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.009",
+            "size": 2097152,
+            "sha256": "e0d0126edc2eb0c9aca1342207cadb71485dcabbe8a2d51ed55034582e1282a5"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.010",
+            "size": 2097152,
+            "sha256": "695ec58b15995d701f801555168708acbde99997d74b559658687564c18763a4"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.011",
+            "size": 2097152,
+            "sha256": "50eb470c5ec7ae273ed1cb0338e3decb1d4b0ca47141766c3f6e9fb093fb5bb5"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.012",
+            "size": 2097152,
+            "sha256": "0d8185bca0983cc8bd22201dec42bda10ececfa998500c97c3230870d28d7fbe"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.013",
+            "size": 2097152,
+            "sha256": "e498700578c437b9331e9f454d1563633004aa98cf76cb2ff5438bd3ed0f932f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.014",
+            "size": 2097152,
+            "sha256": "713a264787c3df7212d5cc851cdda2a68c2f3779177d218db7af9b15db8af6f6"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.015",
+            "size": 2097152,
+            "sha256": "9358ca8f1818d1b00c92038d11ab6166a54e49608177ffcf89beb351a0ff5d3e"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.016",
+            "size": 2097152,
+            "sha256": "210f4c53f5f80064a4450e243cee04464ba15712164b9f76d1b4e61fc3a55781"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.017",
+            "size": 2097152,
+            "sha256": "5ad9021a4272cf5c953216825a82f4e84f39708a6a5a1752a20601c78b68d517"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.018",
+            "size": 2097152,
+            "sha256": "7667f1460a68d4f73485226ebb93beadd61b89229f28ef6f4df4a3e21dd16113"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.019",
+            "size": 2097152,
+            "sha256": "d073c6f145664edc1993861079ca84d972ae57d7f745d8dad738d8e9baf0a041"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.020",
+            "size": 2097152,
+            "sha256": "d7c90fd8b6903b0c3fed2d800dbb918cade2e2cbb25134283c1eaab6670194c9"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.021",
+            "size": 2097152,
+            "sha256": "fe239490a74cd0ec9bac15969e29851cb46701d0a7f397ec353e8c661176645f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.022",
+            "size": 2097152,
+            "sha256": "40dee9e0551e0259e04550eb7156f28ac6bedb80523f23befe9a0134a3643f45"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.023",
+            "size": 2097152,
+            "sha256": "63b2693cf0fb3f18fc9ec1628278c2df5f5b041ec162432306b4854ef2f08150"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.024",
+            "size": 2097152,
+            "sha256": "739c0105fb4d84bde1213d2729d200afaa91f5192cca2cb0ea700c5fe22f56ed"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.025",
+            "size": 2097152,
+            "sha256": "0a9a5116da7500b47d075966d6c90d0b666550de6bb0aa4f1713220fd40ee081"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.026",
+            "size": 2097152,
+            "sha256": "96051b3ec01e4b3e645a4d0f1ddf7c408c2bc389dff9517962ca5627bec22606"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.027",
+            "size": 2097152,
+            "sha256": "a425b132b312fcb6d2f9f7a5703185abdd7dde0c2e0fbace649f9391c031f35e"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.028",
+            "size": 2097152,
+            "sha256": "de617153ebffa517a2c841ba2d1921342aa96fec44b3c221c38b0810b2f15fef"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.029",
+            "size": 2097152,
+            "sha256": "bd75e2646f7482026de87288593fd0a5c9ef3bae5a1903a755fa053012410836"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.030",
+            "size": 2097152,
+            "sha256": "5142edc2294dc5cb8fec2cd6c091b53c4b1eac26ac31aa93ab8232f0300e54c6"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.031",
+            "size": 2097152,
+            "sha256": "bc902c59e2049bd25102622f335921bc7c872918d9b0ebbab2d5d496cbb71679"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.032",
+            "size": 2097152,
+            "sha256": "5e75a2b1aedac2fdfee9fea63f6b98f2fb12d869c728b913d8f31700c3f8e445"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.033",
+            "size": 2097152,
+            "sha256": "da5fc86c5de80a44c2f02b0d44040f5599e7ab95b796ef9a4a3b50942d2eb47a"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.034",
+            "size": 2097152,
+            "sha256": "0c2000654364a6360e4013941deefb88c5fdd456d9b838f206067e8039fc1faa"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.035",
+            "size": 2097152,
+            "sha256": "87d56c7a36e7c6af218b5ac15e646722e467c8017ab25c9a23a64a7f869882cc"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.036",
+            "size": 2097152,
+            "sha256": "cfa00b2b0bf9f96bcde97881bb7d330b660f9ab72c39f14deaefe44fd43bc710"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.037",
+            "size": 2097152,
+            "sha256": "c25f00af5f02d4a7a219d23f076db36c5ac568a61c61b27c0f8809a8c19dbd51"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.038",
+            "size": 2097152,
+            "sha256": "c8dc0a176c54ce49590567600e0afe0f43673b3d7912057d5fcdb649ae995928"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.039",
+            "size": 2097152,
+            "sha256": "af5be499448229bd2b7324006b9e7806f71a0d0c682865aeb1214d6db1179ac1"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.040",
+            "size": 2097152,
+            "sha256": "bfa8b7960976645d4e1440feb5ae05d9a21381ebcd39ccf7f46c2f1f2ca669ab"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.041",
+            "size": 2097152,
+            "sha256": "b839522258908bc102f1aeecdf3bc67e0338da71ac162cdf285ed169e72f0b1b"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.042",
+            "size": 2097152,
+            "sha256": "eefa5c933ca83b9d7b46b95e0b371a6c47caad2702e92dc99e14449ffd4db1b7"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.043",
+            "size": 2097152,
+            "sha256": "05bed1dff663f441ee51052c2c8a9874d7c06819e19bff8e2a16c1f3122b71bf"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.044",
+            "size": 2097152,
+            "sha256": "f492ce100fee809ed0ac1bee77180d7e42a649d4ced1d302b5a6a4c282a0f59d"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.045",
+            "size": 2097152,
+            "sha256": "a52dd697f919646503b8c824a14cc2e7eb2d876db5015cf7573f16b25da9a404"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.046",
+            "size": 2097152,
+            "sha256": "9c4d0a0e6dbff7c58f55a940c1fcd4385fb1e1c0d5cbb5852334e5466643a39a"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.047",
+            "size": 2097152,
+            "sha256": "6755de7a952aba5ed9fe5b1e27ee00efa8cc050f74e62bb6adebaff79c7b0fa1"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.048",
+            "size": 2097152,
+            "sha256": "37c4ca87c0d1712dd21aa6a729a6c885e10738f7951ddca8f4ea84d985adcd78"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.049",
+            "size": 2097152,
+            "sha256": "1a1624e24615164a7bf9ac3dbfd78cb93478b7b8c7707e8968e5cbb15b3aa09a"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.050",
+            "size": 2097152,
+            "sha256": "251a9c97f1112bb9210c067d6a6b52cbde805519ce630f15cc6963d32938f3a4"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.051",
+            "size": 2097152,
+            "sha256": "c2a79ea1ebde45a0c19b109f4dab49ce1d2d7849691970e49f8557f0341b046f"
+          },
+          {
+            "name": "PhantomGladiator-0.40.30-win64.zip.052",
+            "size": 759843,
+            "sha256": "95f094920d7e1ec9d8ef4acceda55d7dad26572259cf181a61912a4d938a478a"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.40.29",
       "modBuild": "v0.40.29",
       "date": "2026-12-03T12:09:31+08:00",
